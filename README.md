@@ -3,201 +3,58 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB)](https://www.python.org/)
 [![GPLv3](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
 
-`yt-dlp-playlists-downloader` is a Python app that downloads playlist tracks with `yt-dlp`, organizes them into artist and album folders, and applies ID3 metadata from TOML files.
+Download YouTube and SoundCloud playlists as tagged MP3 albums. Use the local Streamlit interface or the CLI, with optional publication to a Jellyfin music library.
 
-It works well for YouTube and SoundCloud playlists because media extraction is handled by `yt-dlp`.
+The [backlog](BACKLOG.md) tracks remaining work.
 
-The [backlog](BACKLOG.md) records the planned Streamlit migration and Jellyfin workflow.
+## Run locally
 
-## Preview
+Install Python 3.11 or newer and FFmpeg. Make sure `ffmpeg` is on your `PATH`. For YouTube, install a JavaScript runtime supported by [yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/EJS), such as Deno or Node.js.
 
-![App preview](assets/preview1.png)
-
-## Who Is This For
-
-People who want to download multiple playlists and tag them cleanly for use in music players or media servers.
-
-## Features
-
-- Downloads YouTube and SoundCloud playlist entries from a TOML file as MP3
-- Provides both GUI and CLI modes
-- Organizes output under `Output/<Artist>/<Album - Artist>/` by default
-- Applies artist, album, year, genre, title, and track number metadata
-- Embeds a custom cover image or preserves the original downloaded thumbnail
-- Can normalize audio with FFmpeg
-- Processes multiple playlists in parallel
-
-## Requirements
-
-- Python 3.11 or newer
-- `yt-dlp`
-- FFmpeg
-
-`yt-dlp` and FFmpeg must both be available in your `PATH`.
-
-Python package metadata and dependencies are defined in `pyproject.toml`.
-
-## Installation
-
-1. Clone the repository, or download latest release.
-2. Install the app:
-
-```bash
-python -m pip install .
-```
-
-3. Install `yt-dlp` if it is not already available:
-
-```bash
-python -m pip install -U "yt-dlp[default]"
-```
-
-4. Make sure FFmpeg is installed and available in your `PATH`.
-
-For local development, install in editable mode instead:
-
-```bash
+```sh
 python -m pip install -e .
+python main.py
 ```
 
-`requirements.txt` also installs the project in editable mode for development workflows.
+In the **Playlists** tab, paste playlist links or import a TOML file, set the album metadata, then select **Start**. Follow the run in **Activity**. Use Streamlit's appearance menu to switch between light and dark.
 
-The .ico file of the app icon is available in `gui/assets`, to be used for shortcut of the app. 
+The interface shows the path to its shared `playlists.toml`. An external edit appears in the table within a few seconds. **Save changes** writes table edits to the file. **Start** also saves them before taking a snapshot for the run. [Example playlist file](playlists.toml)
 
-## Data Files
+## CLI
 
-On first run, the app creates default runtime files in a per-user app data folder:
-
-- `playlists.toml`: playlist entries and metadata
-- `config.toml`: persistent runtime defaults
-- `logs/`: timestamped run logs
-
-The seeded `playlists.toml` starts empty so the app will not download anything until you add playlist entries.
-
-Default app data locations:
-
-- Windows: `%APPDATA%/yt-dlp-playlists-downloader/`
-- Linux: `$XDG_DATA_HOME/yt-dlp-playlists-downloader/`, or `~/.local/share/yt-dlp-playlists-downloader/` when `XDG_DATA_HOME` is not set
-
-CLI flags and GUI controls can override values from `config.toml` when needed.
-
-## `playlists.toml` Format
-
-Each playlist is defined as a `[[playlists]]` entry.
-
-Example:
-
-```toml
-[[playlists]]
-url = "https://www.youtube.com/playlist?list=YOUR_PLAYLIST_ID"
-artist = "Artist Name"
-album = "Album Name"
-year = 2024
-genre = "Genre"
-cover_url = "https://example.com/cover.jpg"
+```sh
+yt-dlp-playlists-downloader --file playlists.toml
+yt-dlp-playlists-downloader --url "https://www.youtube.com/playlist?list=YOUR_PLAYLIST_ID" --album "Soundtrack"
+yt-dlp-playlists-downloader --row 2 --mode add
+yt-dlp-playlists-downloader --row 2 --mode replace --confirm-replace
+yt-dlp-playlists-downloader --test-workflow
+yt-dlp-playlists-downloader --scan-only
 ```
 
-Supported playlist fields:
+With no file or URL, the CLI reads the shared `playlists.toml`. A one-off URL leaves that document unchanged. Use `--verbose` to see raw yt-dlp logs in the terminal. The CLI reports per-playlist results and returns a nonzero exit status for failed, interrupted, or cancelled runs, or when conflicts need review.
 
-- `url`: required
-- `artist`: optional
-- `album`: optional
-- `year`: optional
-- `genre`: optional
-- `cover_url`: optional
+The app's data directory defaults to `%APPDATA%/yt-dlp-playlists-downloader/v2` on Windows and `$XDG_DATA_HOME/yt-dlp-playlists-downloader/v2` on Linux, using `~/.local/share` when `XDG_DATA_HOME` is unset. Set `PLAYLIST_DOWNLOADER_DATA_DIR` to override it.
 
-Optional fields may be omitted entirely.
+## Albums and Jellyfin
 
-## `config.toml` Format
+By default, the app writes finished files to the local output directory shown in **Settings**. Each album has its own folder, with a shared album tag and track-level titles, artists and numbers. An album artist is optional. When the album name is blank, the app uses the source playlist title.
 
-`config.toml` stores persistent defaults for runtime behavior.
+| Mode | Behavior |
+| --- | --- |
+| `create` | Skip the playlist if the album already exists. |
+| `add` | Append new tracks and keep the original tracks and numbering. Possible duplicates with uncertain identity are reported for review. |
+| `replace` | After confirmation and verification of the full new album, swap it into the destination. |
 
-Example:
+Create and add can publish available tracks when the source has unavailable entries. The batch reports partial results so you can retry in add mode. Replace requires every listed track.
 
-```toml
-[settings]
-output_dir = "Output"
-max_workers = 5
-keep_original_metadata = true
-enable_normalization = false
+To publish to Jellyfin, set `JELLYFIN_API_KEY` in the environment before launching the app. In **Settings**, enter the Jellyfin server URL and the writable music directory visible to this machine. Enable **Publish to Jellyfin** and save. This applies to subsequent batches. The app requests a scan after a batch publishes files. Use **Request Jellyfin scan** in **Diagnostics** or `--scan-only` to retry the scan separately.
 
-# Optional:
-# cookies_file = "youtube_cookies.txt"
-```
+The app stages album changes outside the destination, on the same filesystem. If the Jellyfin music directory's parent is unsuitable, configure a writable Jellyfin staging directory on that filesystem, outside the music directory.
 
-Supported settings:
+## Workflow diagnostic
 
-- `output_dir`
-- `max_workers`
-- `keep_original_metadata`
-- `enable_normalization`
-- `cookies_file`
-
-## Config Precedence
-
-Settings are resolved in this order:
-
-1. CLI flags or GUI controls
-2. `config.toml`
-3. Built-in defaults
-
-## Cover Image Behavior
-
-The `cover_url` field can contain:
-
-- A remote image URL such as `http://...` or `https://...`
-- A local file path to an image
-
-If a custom cover is provided, the app converts it to JPEG, saves it in the album folder, copies it to `Output/Covers/` by default, and embeds it into each MP3.
-
-If no custom cover is provided, the app asks `yt-dlp` to embed the source thumbnail when possible.
-
-## Usage
-
-Run with the default app-data files:
-
-```bash
-yt-dlp-playlists-downloader
-```
-
-Show the built-in CLI help:
-
-```bash
-yt-dlp-playlists-downloader --help
-```
-
-Run the GUI:
-
-```bash
-yt-dlp-playlists-downloader-gui
-```
-
-When running directly from a repository checkout, `python main.py` and `python -m gui.app` are also available as quick compatibility entry points.
-
-## CLI Options
-
-- `playlists_file`: Optional path to the playlists TOML file. If omitted, the app uses `playlists.toml` from the app data folder.
-- `--config`: Optional path to a config TOML file. If omitted, the app uses `config.toml` from the app data folder.
-- `--cookies`: Optional cookies file passed to `yt-dlp`
-- `--output-dir`: Base folder for downloads and the shared `Covers/` directory. Default: `Output`
-- `--max-workers`: Number of playlists processed in parallel. Default: `5`
-- `--keep-original-metadata`: `true` or `false`. When playlist metadata fields are missing, keep existing tags if `true`, or clear them if `false`. Default: `true`
-- `--enable-normalization`: `true` or `false`. Enables FFmpeg loudness normalization after download and tagging. Default: `false`
-- `--log-file`: Optional path for the run log. If omitted, a timestamped log is created under the app data `logs/` folder.
-
-## Output Structure
-
-Downloaded files are stored like this:
-
-```text
-Output/
-  Covers/
-  Artist Name/
-    Album Name - Artist Name/
-      Song Title.mp3
-      Artist Name-Album Name-cover.jpg
-```
+In **Diagnostics**, select **Test workflow**, or use `--test-workflow` in the CLI. It uses short generated tracks to check album creation, duplicate detection, append, replacement, and tag verification. Select a saved playlist in the interface or run `--test-workflow playlist --row 1` to exercise a real download of up to two entries. If publishing is enabled, the diagnostic requests a scan, checks Jellyfin's index, and removes its temporary album, with a final scan to verify cleanup.
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE) for the full license text.
+Licensed under GNU General Public License v3.0. See [LICENSE](LICENSE).

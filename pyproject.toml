@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "yt-dlp-playlists-downloader"
 version = "1.0.0"
-description = "Download playlist tracks with yt-dlp, apply metadata from TOML, and optionally use a PyQt6 GUI."
+description = "Download and tag YouTube and SoundCloud playlists with Streamlit or the CLI."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "GPLv3" }
@@ -14,23 +14,20 @@ dependencies = [
     "requests>=2.31.0",
     "Pillow>=10.0.0",
     "mutagen>=1.47.0",
-    "PyQt6>=6.7,<7",
-    "qtpy>=2.4,<3",
-    "qt-themes>=0.4.0",
-    "qt-material-icons>=0.5.0",
+    "filelock>=3.16,<4",
+    "pandas>=2.2,<4",
+    "streamlit>=1.62,<2",
+    "tomlkit>=0.13,<1",
+    "yt-dlp[default]",
 ]
 
 [project.scripts]
 yt-dlp-playlists-downloader = "yt_dlp_playlists_downloader.cli:main"
 
-[project.gui-scripts]
-yt-dlp-playlists-downloader-gui = "yt_dlp_playlists_downloader.gui.app:main"
+yt-dlp-playlists-downloader-gui = "yt_dlp_playlists_downloader.launcher:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
-
-[tool.setuptools.package-data]
-yt_dlp_playlists_downloader = ["gui/ui/*.ui", "gui/assets/*", "resources/*.toml"]

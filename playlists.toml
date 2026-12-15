@@ -1,14 +1,15 @@
+# Example playlists. Replace the placeholder links before running this file.
+
 [[playlists]]
 url = "https://www.youtube.com/playlist?list=YOUR_PLAYLIST_ID"
-artist = "Artist Name"
-album = "Album Name"
+album = "Example Soundtrack"
+album_artist = "Example Composer"
 year = "2024"
-genre = "Genre"
-cover_url = "https://example.com/cover.jpg"
+genre = "Soundtrack"
+mode = "create"
 
 [[playlists]]
 url = "https://soundcloud.com/artist/sets/example-playlist"
-artist = "artits 2"
-album = "Example Mixtape"
-year = "2026"
+album = "Example Collection"
 genre = "Electronic"
+mode = "add"

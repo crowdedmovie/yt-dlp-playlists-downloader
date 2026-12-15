@@ -1,3 +1,1 @@
-"""yt-dlp playlists downloader package."""
-
-__version__ = "0.1.0"
+"""Download and tag playlists for a local or Jellyfin music library."""

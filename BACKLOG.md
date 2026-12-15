@@ -2,7 +2,7 @@
 
 ## Streamlit migration and Jellyfin publishing
 
-The maintainer has agreed on the workflow below. Implementation is pending a separate request.
+The branch implements this workflow for v2.0.0. Acceptance against the maintainer's Jellyfin server and release publication remain pending.
 
 ### Launch, interface, and release
 
@@ -19,6 +19,7 @@ The maintainer has agreed on the workflow below. Implementation is pending a sep
 - Provide **Save** for table edits and preserve TOML comments. When the file changes while table edits are pending, keep the draft and surface the conflict before writing. **Start** validates and saves the table, then runs the batch from a snapshot of those settings.
 - Let the CLI run the shared TOML file or accept a one-off import. A one-off import has a run result without adding a row to the saved table. Use the same readable messages for people and automation.
 - Show progress, allow cancellation, and report each playlist by row number and album name. Include added and skipped tracks, conflicts, and failures. Let users rerun a selected row. Continue independent playlists when one fails, and make progress and results available when the page reconnects.
+- Show a concise progress view and expandable raw yt-dlp logs.
 
 ### Albums and audio
 
@@ -39,6 +40,7 @@ The maintainer has agreed on the workflow below. Implementation is pending a sep
 | Add missing tracks | Keep existing tracks and track numbers. Append new tracks in source order. Removing tracks from a source playlist never removes them from the album. |
 | Replace album | Require an explicit choice for that album and run. Prepare and verify the full new album before replacing the old one. An empty or incomplete download leaves the existing album in place. Keep a recoverable copy outside the scanned library during the replacement. |
 
+- Create and add may publish available tracks from an incomplete source playlist, with a partial result that can be retried in add mode.
 - Keep preparation files out of the scanned music library. Coordinate writes to the same album across the web interface and CLI. If copying succeeds and the scan fails, allow a scan-only retry. Report scan status separately from publication status.
 
 ### Implementation order and acceptance checks
@@ -47,7 +49,7 @@ The maintainer has agreed on the workflow below. Implementation is pending a sep
 2. **Publication modes.** Run the same OST twice in default mode and verify the second run skips it before downloading. Import a second SoundCloud selection after clearing the source playlist and verify the old tracks stay in place without duplicates. Verify interrupted replacement preserves the previous album.
 3. **Jellyfin integration from the native app.** Run a batch from Streamlit and a one-off import from the CLI against a test destination. Confirm that Jellyfin indexes each album with the expected titles, artists, order, and artwork, and that tracks play in a client. Verify a scan-only retry after a scan failure.
 
-### Proposed workflow diagnostic
+### Workflow diagnostic
 
 - Expose the same **Test workflow** action in Streamlit and the CLI. Use short, repeatable test tracks for the default run. Optionally select entries from the current TOML to exercise real source extraction.
 - Run the normal pipeline against a dedicated temporary album and test destination. Report preparation, metadata, optional normalization, publication, scan requests, indexing, and cleanup separately. In local mode, verify the finished files directly. With Jellyfin enabled, verify that the expected tracks appear after the scan.
@@ -56,6 +58,5 @@ The maintainer has agreed on the workflow below. Implementation is pending a sep
 
 ### Open implementation decisions
 
-- Confirm how tracks without source artist metadata should be labeled. Validate the normalization target and peak limit on representative music before finalizing defaults.
-- Decide which progress details to show during a download. Start with a proposed combination of a concise progress view and expandable raw yt-dlp logs.
-- Confirm how much of the proposed workflow diagnostic to expose in the first release. Keep tests repeatable and report the stage that failed.
+- Evaluate the normalization target and peak limit on representative music before publishing v2.0.0.
+- Validate the workflow diagnostic against the maintainer's Jellyfin instance.
