@@ -1,0 +1,72 @@
+"""Regression checks for edits and publication failures that could discard user data."""
+
+import threading
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from yt_dlp_playlists_downloader.library import Library
+from yt_dlp_playlists_downloader.media import DownloadError, Inventory, download
+from yt_dlp_playlists_downloader.settings import Playlist, PlaylistDocument, Settings
+
+
+class WorkflowSafetyTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.settings = Settings(str(self.home / "music"))
+        self.cancel = threading.Event()
+
+    def test_external_toml_edit_prevents_stale_save(self):
+        document = PlaylistDocument(self.home / "playlists.toml")
+        document.initialize()
+        initial = document.text()
+        first = Playlist("https://soundcloud.com/artist/sets/first")
+        document.save(initial, [first], [None])
+        latest = document.text()
+        with self.assertRaisesRegex(ValueError, "changed on disk"):
+            document.save(initial, [], [])
+        self.assertEqual(document.text(), latest)
+
+    def test_replace_restores_previous_album_when_final_rename_fails(self):
+        library = Library(self.settings)
+        target = library.root / "Album"
+        target.mkdir()
+        (target / "original.mp3").write_bytes(b"existing file")
+        stage = library.stage / "album-test"
+        candidate = stage / "ready"
+        candidate.mkdir(parents=True)
+        rename = Path.rename
+
+        def fail_final_move(path, destination):
+            if path == candidate:
+                raise OSError("Simulated rename failure")
+            return rename(path, destination)
+
+        with patch.object(Path, "rename", fail_final_move):
+            with self.assertRaisesRegex(OSError, "Simulated rename failure"):
+                library.publish(target, candidate, True, self.cancel, print)
+        self.assertEqual((target / "original.mp3").read_bytes(), b"existing file")
+        self.assertFalse((stage / "transaction.json").exists())
+
+    def test_incomplete_download_is_available_for_add_but_rejected_for_replace(self):
+        playlist = Playlist("https://soundcloud.com/artist/sets/album")
+        inventory = Inventory("Album", ("first", "unavailable"))
+        (self.home / "000001.mp3").write_bytes(b"downloaded audio")
+        (self.home / "000001.info.json").write_text(
+            '{"id":"first","title":"First","ext":"mp3"}', encoding="utf-8"
+        )
+        with patch("yt_dlp_playlists_downloader.media.command", side_effect=DownloadError("Unavailable")):
+            tracks, warning = download(
+                playlist, self.settings, inventory, self.home, self.cancel, print, require_complete=False
+            )
+            self.assertEqual([track.source_id for track in tracks], ["soundcloud:first"])
+            self.assertIn("1/2", warning)
+            with self.assertRaisesRegex(DownloadError, "1/2"):
+                download(playlist, self.settings, inventory, self.home, self.cancel, print)
+
+
+if __name__ == "__main__":
+    unittest.main()
