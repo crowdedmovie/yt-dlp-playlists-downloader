@@ -121,10 +121,15 @@ def playlists_panel() -> None:
     )
     column_config["_original"] = None
     column_config["target"] = None
-    edited = st.data_editor(
+    edited_frame = st.data_editor(
         frame, hide_index=True, num_rows="dynamic", key=editor_key, width="stretch",
         column_config=column_config, disabled=["_original", "target"],
-    ).fillna("").to_dict("records")
+    )
+    # Streamlit can return Arrow null columns for fields left blank on newly added rows.
+    edited = [
+        {key: "" if pd.isna(value) else value for key, value in row.items()}
+        for row in edited_frame.to_dict("records")
+    ]
     if conflict or file_error:
         snapshot = [{key: value for key, value in row.items() if key != "_original" and value} for row in edited]
         st.download_button("Download draft TOML", tomlkit.dumps({"playlists": snapshot}), "playlist-draft.toml")
