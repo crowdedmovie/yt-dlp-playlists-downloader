@@ -262,20 +262,45 @@ def settings_panel(settings: Settings) -> None:
 
 @st.fragment(run_every=2)
 def runs_panel() -> None:
-    jobs = Job.recent(HOME)
-    if not jobs:
-        return
+    if message := st.session_state.pop("history_notice", ""):
+        st.success(message)
+    jobs = {}
     labels = {}
-    for job in jobs:
-        state = job.status(check_worker=False)
+    for job in Job.recent(HOME):
+        try:
+            state = job.status(check_worker=False)
+        except FileNotFoundError:
+            continue
         created = datetime.fromtimestamp(state["created"]).strftime("%b %d %H:%M:%S")
-        labels[job.path.name] = f"{created} · {state['action']} · {job.path.name[:7]}"
-    focus = st.session_state.get("focus_job", jobs[0].path.name)
+        run_id = job.path.name
+        jobs[run_id] = job
+        labels[run_id] = f"{created} · {state['action']} · {run_id[:7]}"
+    if not jobs:
+        st.info("No run history.")
+        return
+
+    with st.popover("Delete logs"):
+        st.write("Delete the history and logs of all finished runs. Queued and running jobs remain available.")
+        if st.button("Delete all finished logs"):
+            delete_history(list(jobs.values()))
     options = list(labels)
+    focus = st.session_state.get("focus_job", options[0])
     selected = st.selectbox("Run history", options, index=options.index(focus) if focus in options else 0,
                             format_func=labels.__getitem__, key=f"history_{focus}")
-    job = next(item for item in jobs if item.path.name == selected)
-    state = job.status()
+    job = jobs[selected]
+    try:
+        state = job.status()
+        snapshot = job.request()
+        raw = job.log_tail("yt-dlp.log")
+        log = job.log_tail("workflow.log")
+    except FileNotFoundError:
+        st.rerun()
+
+    with st.popover("Delete this run", disabled=state["status"] in ACTIVE):
+        st.write("Delete this run and its logs from Activity.")
+        if st.button("Confirm deletion", key=f"delete_{selected}"):
+            delete_history([job])
+
     st.write(f"**{state['status'].capitalize()}** · {state['phase']}")
     if state["status"] in ACTIVE:
         if state.get("row"):
@@ -287,7 +312,6 @@ def runs_panel() -> None:
             st.rerun()
     if scan := state.get("scan"):
         (st.error if scan["status"] == "failed" else st.info)(scan["message"])
-    snapshot = job.request()
     batch = dict(snapshot["playlists"])
     for result in state["results"]:
         row = result["row"]
@@ -313,20 +337,45 @@ def runs_panel() -> None:
                         st.rerun()
                     except (OSError, ValueError) as exc:
                         st.error(str(exc))
-    if raw := job.log_tail("yt-dlp.log"):
+    if raw:
         if state["status"] in ACTIVE and state["phase"].startswith("Downloading"):
             percentages = re.findall(r"\[download\]\s+([0-9.]+)%", raw)
             if percentages:
                 st.progress(min(100, int(float(percentages[-1]))), text="Current download")
         with st.expander("Raw yt-dlp logs"):
             st.code(raw, language=None, wrap_lines=True)
-    if log := job.log_tail("workflow.log"):
+    if log:
         with st.expander("Workflow log"):
             st.code(log, language=None, wrap_lines=True)
 
 
+def delete_history(jobs: list[Job]) -> None:
+    removed = 0
+    errors = []
+    for job in jobs:
+        try:
+            removed += job.delete_history()
+        except OSError as exc:
+            errors.append(f"{job.path.name[:7]} · {exc}")
+    if errors:
+        st.error(f"Deleted {removed} run(s). Some logs could not be removed.")
+        for error in errors:
+            st.text(error)
+        return
+    if removed:
+        st.session_state.history_notice = f"Deleted {removed} run(s) and their logs."
+        st.rerun()
+    st.info("No finished runs to delete.")
+
+
 def diagnostic_panel(settings: Settings) -> None:
+    st.subheader("Workflow test")
     source = st.radio("Test audio", ["Sample tracks", "Playlist from saved TOML"], horizontal=True)
+    if source == "Sample tracks":
+        st.caption("Generates two short audio tracks. No playlist download is needed.")
+    else:
+        st.caption("Downloads the first two entries of the one playlist selected below. "
+                   "If it contains only one track, a sample track fills the second slot.")
     try:
         entries = DOCUMENT.parse(DOCUMENT.text()) if source == "Playlist from saved TOML" else []
     except (OSError, ValueError, tomlkit.exceptions.ParseError) as exc:
@@ -334,9 +383,20 @@ def diagnostic_panel(settings: Settings) -> None:
         entries = []
     selected = None
     if entries:
-        selected = st.selectbox("Playlist", range(len(entries)),
-                                format_func=lambda index: entries[index].album or entries[index].url)
-    st.caption("The diagnostic follows the saved publication setting and removes its test album afterward.")
+        selected = st.selectbox(
+            "Saved playlist to test", range(len(entries)),
+            format_func=lambda index: f"Row {index + 1} · {entries[index].album or entries[index].url}",
+        )
+    elif source != "Sample tracks":
+        st.info("Save a playlist in the Playlists tab to use this option.")
+
+    st.write("Checks tags, create, duplicate skipping, add and replace on a temporary album. "
+             "The test also checks normalization when enabled and removes the album afterward.")
+    if settings.publish:
+        st.info("Publish to Jellyfin is on. The test publishes the temporary album, scans the library, "
+                "verifies that its tracks appear, and scans again after cleanup to verify removal.")
+    else:
+        st.info("Publish to Jellyfin is off. The test uses the local output directory.")
     if st.button("Test workflow", disabled=source != "Sample tracks" and selected is None):
         try:
             if selected is None:
@@ -346,6 +406,12 @@ def diagnostic_panel(settings: Settings) -> None:
             st.rerun()
         except (ValueError, OSError) as exc:
             st.error(str(exc))
+    st.subheader("Jellyfin scan only")
+    st.write("Sends a scan request to the configured Jellyfin server and reports whether it was accepted. "
+             "You can use it with publication disabled to retry a scan without downloading or copying files. "
+             "Use Test workflow to verify that specific tracks are indexed.")
+    if not settings.jellyfin_url:
+        st.caption("Set the Jellyfin server URL in Settings to enable this action.")
     if st.button("Request Jellyfin scan", disabled=not settings.jellyfin_url):
         try:
             launch([], settings, "scan")

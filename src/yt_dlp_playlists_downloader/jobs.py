@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -62,10 +63,23 @@ class Job:
 
     @classmethod
     def recent(cls, home: Path) -> list[Job]:
-        statuses = (home / "jobs").glob("*/status.json")
-        return [cls(path.parent) for path in sorted(
-            statuses, key=lambda path: path.parent.stat().st_ctime, reverse=True
-        )]
+        recent = []
+        for path in (home / "jobs").glob("*/status.json"):
+            try:
+                recent.append((path.parent.stat().st_ctime, path.parent))
+            except FileNotFoundError:
+                continue
+        return [cls(path) for _, path in sorted(recent, reverse=True)]
+
+    def delete_history(self) -> bool:
+        """Remove a finished run's logs, request, and result."""
+        try:
+            if self.status()["status"] in ACTIVE:
+                return False
+            shutil.rmtree(self.path)
+        except FileNotFoundError:
+            return False
+        return True
 
     def status(self, check_worker: bool = True) -> dict:
         state = json.loads((self.path / "status.json").read_text(encoding="utf-8"))

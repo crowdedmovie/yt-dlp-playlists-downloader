@@ -57,7 +57,11 @@ Under **Normalization settings**, adjust the loudness, peak and range targets an
 
 ## Workflow diagnostic
 
-In **Diagnostics**, select **Test workflow**, or use `--test-workflow` in the CLI. It uses short generated tracks to check album creation, duplicate detection, append, replacement, and tag verification. Select a saved playlist in the interface or run `--test-workflow playlist --row 1` to exercise a real download of up to two entries. If publishing is enabled, the diagnostic requests a scan, checks Jellyfin's index, and removes its temporary album, with a final scan to verify cleanup.
+**Test workflow** checks the tags, publication modes and cleanup of a temporary album. **Sample tracks** uses generated audio. **Playlist from saved TOML** downloads the first two entries of the selected playlist. The CLI equivalents are `--test-workflow` and `--test-workflow playlist --row 1`. The test uses the local output directory by default. With **Publish to Jellyfin** on, it also verifies indexing and removal after cleanup.
+
+**Request Jellyfin scan** and `--scan-only` request a scan and report whether Jellyfin accepted it. This action works independently of the publication toggle.
+
+In **Activity**, **Delete this run** removes one finished run's history and logs. **Delete logs** removes all finished runs. Both keep the music files and leave queued or running jobs available.
 
 ## License
 
