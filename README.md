@@ -16,9 +16,11 @@ python -m pip install -e .
 python main.py
 ```
 
-In the **Playlists** tab, paste playlist links or import a TOML file, set the album metadata, then select **Start**. Follow the run in **Activity**. While a run is queued or running, **Start** is disabled. Use **Stop** to request cancellation and wait for the run to stop before starting again. Use Streamlit's appearance menu to switch between light and dark.
+In the **Playlists** tab, paste playlist links or import a TOML file, then set the album metadata. Set **Row to download** to `0` for the whole table or enter a row number starting at `1`. Select **Start** and follow the run in **Activity**. While a run is queued or running, **Start** is disabled. Use **Stop** to request cancellation and wait for the run to stop before starting again. Use Streamlit's appearance menu to switch between light and dark.
 
 The interface shows the path to its shared `playlists.toml`. An external edit appears in the table within a few seconds. **Save changes** writes table edits to the file. **Start** also saves them before taking a snapshot for the run. [Example playlist file](playlists.toml)
+
+Set `PLAYLIST_DOWNLOADER_PORT` to choose a different port for the local web interface.
 
 ## CLI
 
@@ -49,6 +51,8 @@ Create and add can publish available tracks when the source has unavailable entr
 
 To publish to Jellyfin, enter the server URL, API key and absolute music directory path in **Settings**. The saved API key takes precedence over `JELLYFIN_API_KEY`. **Test Jellyfin connection** checks access to the music libraries and their albums. **Test music directory access** checks that the app can list the folder and write and remove a temporary file. The tests use the current form values.
 
+Use a music directory path visible to the process running the app. If the music is stored in WSL, run the app in WSL and enter its Linux path. In testing, Windows could write to the WSL share, but the publication lock failed across that share.
+
 Enable **Publish to Jellyfin** and save to publish subsequent batches and request a scan after copying. Use **Request Jellyfin scan** in **Diagnostics** or `--scan-only` to retry the scan separately.
 
 The Jellyfin staging directory holds temporary album files for publication. It must be on the same filesystem as the music directory and outside it. Leave it blank to use a sibling folder automatically.
@@ -57,11 +61,15 @@ Under **Normalization settings**, adjust the loudness, peak and range targets an
 
 ## Workflow diagnostic
 
-**Test workflow** checks the tags, publication modes and cleanup of a temporary album. **Sample tracks** uses generated audio. **Playlist from saved TOML** downloads the first two entries of the selected playlist. The CLI equivalents are `--test-workflow` and `--test-workflow playlist --row 1`. The test uses the local output directory by default. With **Publish to Jellyfin** on, it also verifies indexing and removal after cleanup.
+**Test workflow** checks the tags, publication modes and cleanup of a temporary album. **Sample tracks** uses generated audio. **Playlist from saved TOML** downloads up to the first two entries of the selected playlist. The CLI equivalents are `--test-workflow` and `--test-workflow playlist --row 1`. The test uses the local output directory by default. With **Publish to Jellyfin** on, it also verifies indexing and removal after cleanup.
 
 **Request Jellyfin scan** and `--scan-only` request a scan and report whether Jellyfin accepted it. This action works independently of the publication toggle.
 
-In **Activity**, **Delete this run** removes one finished run's history and logs. **Delete logs** removes all finished runs. Both keep the music files and leave queued or running jobs available.
+## Run history
+
+Start, stop, saves, and connection tests show short notifications. Select a run in **Activity** to review its results, including the Jellyfin scan status and expandable logs.
+
+**Delete this run** removes one finished run's history and logs. **Delete logs** removes all finished runs. Both keep the music files and leave queued or running jobs available.
 
 ## License
 
