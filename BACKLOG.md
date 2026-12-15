@@ -4,12 +4,13 @@
 
 The maintainer has agreed on the workflow below. Implementation is pending a separate request.
 
-### Launch and deployment
+### Launch, interface, and release
 
-- Replace PyQt6 with Streamlit. On the maintainer's Windows PC, `python main.py` should start the local web interface and open it in a browser. Docker comes later, when the home lab host is ready.
-- Keep a CLI for interactive and unattended use. Streamlit and the CLI share the Python processing engine, settings, publication rules, and run results. Reuse or rewrite the existing implementation as needed to support that workflow.
-- Run the same application in Docker with persistent app data and a writable mount for the Jellyfin music directory. Set the destination up once at deployment.
-- Start with a simple Streamlit page for playlist editing, settings, progress, and results. Refine the layout after hands-on use.
+- Replace PyQt6 with Streamlit. On the maintainer's Windows PC, `python main.py` should start the local web interface and open it in a browser.
+- Keep a CLI for interactive and unattended use. Streamlit and the CLI share the Python processing engine, settings, publication rules, and run results. The engine, repository layout, CLI syntax, and configuration format may change freely for v2. Compatibility with the previous implementation is optional.
+- Use standard Streamlit components and simple light and dark themes. Refine the layout and information shown after hands-on use.
+- Release the completed new application as `v2.0.0`, then follow Semantic Versioning. Keep the package version aligned with the release tag when publishing.
+- Defer Docker packaging, home lab deployment, and container distribution until the maintainer is ready to revisit deployment. Native local operation and Jellyfin publishing are part of v2.
 
 ### Playlist editing and execution
 
@@ -44,11 +45,17 @@ The maintainer has agreed on the workflow below. Implementation is pending a sep
 
 1. **Local workflow.** Launch from `python main.py` on Windows with publication disabled. Verify pasted links and TOML import, both directions of file synchronization, invalid and concurrent edits, cancellation, and one download per source with tags and cover. Check normalized audio on representative tracks.
 2. **Publication modes.** Run the same OST twice in default mode and verify the second run skips it before downloading. Import a second SoundCloud selection after clearing the source playlist and verify the old tracks stay in place without duplicates. Verify interrupted replacement preserves the previous album.
-3. **Docker and Jellyfin.** Configure the persistent data directory, music mount, and Jellyfin connection on the home lab host. Run a batch from Streamlit and a one-off import from the CLI. Confirm that Jellyfin indexes each album with the expected titles, artists, order, and artwork, and that tracks play in a client. Verify a scan-only retry after a scan failure.
+3. **Jellyfin integration from the native app.** Run a batch from Streamlit and a one-off import from the CLI against a test destination. Confirm that Jellyfin indexes each album with the expected titles, artists, order, and artwork, and that tracks play in a client. Verify a scan-only retry after a scan failure.
+
+### Proposed workflow diagnostic
+
+- Expose the same **Test workflow** action in Streamlit and the CLI. Use short, repeatable test tracks for the default run. Optionally select entries from the current TOML to exercise real source extraction.
+- Run the normal pipeline against a dedicated temporary album and test destination. Report preparation, metadata, optional normalization, publication, scan requests, indexing, and cleanup separately. In local mode, verify the finished files directly. With Jellyfin enabled, verify that the expected tracks appear after the scan.
+- Exercise the three publication modes with controlled inputs. Create a test album, confirm a repeated create is skipped, add a new track, then replace the album with a known track list.
+- Track the files created by the run, clean up only those artifacts, and request a final Jellyfin scan after cleanup. Report any remaining files or indexed entries.
 
 ### Open implementation decisions
 
-- Define how the current TOML `artist` field maps to separate album-artist and track-artist settings. Update the file format documentation and test existing TOML inputs when the mapping is settled.
 - Confirm how tracks without source artist metadata should be labeled. Validate the normalization target and peak limit on representative music before finalizing defaults.
-- Confirm the home lab mount and Jellyfin connection settings when the host is ready. This gates live integration, while local development can start first.
-- Refine visual styling after using the first Streamlit interface. Decide on distribution and versioning after the scope of the implemented changes is clear.
+- Decide which progress details to show during a download. Start with a proposed combination of a concise progress view and expandable raw yt-dlp logs.
+- Confirm how much of the proposed workflow diagnostic to expose in the first release. Keep tests repeatable and report the stage that failed.
