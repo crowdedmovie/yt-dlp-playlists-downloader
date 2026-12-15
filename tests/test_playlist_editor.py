@@ -1,4 +1,4 @@
-"""Regression coverage for rows added directly in Streamlit's playlist table."""
+"""Regression coverage for the playlist editor and Streamlit action feedback."""
 
 import os
 import unittest
@@ -9,7 +9,7 @@ from unittest.mock import patch
 from streamlit.testing.v1 import AppTest
 
 from yt_dlp_playlists_downloader.jobs import Job, Reporter
-from yt_dlp_playlists_downloader.settings import Mode, Playlist, PlaylistDocument
+from yt_dlp_playlists_downloader.settings import Mode, Playlist, PlaylistDocument, read_settings
 
 WEB_APP = Path(__file__).resolve().parents[1] / "src" / "yt_dlp_playlists_downloader" / "web.py"
 
@@ -55,6 +55,36 @@ class PlaylistEditorTests(unittest.TestCase):
             app.run(timeout=15)
             self.assertFalse(app.exception, [item.message for item in app.exception])
             self.assertFalse(button("Start").proto.disabled)
+
+
+class ActionFeedbackTests(unittest.TestCase):
+    def test_jellyfin_connection_uses_a_toast_and_run_scan_keeps_its_notice(self):
+        with TemporaryDirectory() as temporary, patch.dict(os.environ, {"PLAYLIST_DOWNLOADER_DATA_DIR": temporary}):
+            home = Path(temporary)
+            settings = read_settings(home)
+            with patch("yt_dlp_playlists_downloader.jobs.subprocess.Popen"):
+                job = Job.launch(home, [], settings, "scan")
+            reporter = Reporter(job)
+            reporter.scan("requested", "Jellyfin accepted the scan request.")
+            reporter.finish("completed")
+
+            app = AppTest.from_file(str(WEB_APP)).run(timeout=15)
+            connect = next(button for button in app.button if button.label == "Test Jellyfin connection")
+            with patch("yt_dlp_playlists_downloader.jellyfin.Jellyfin", autospec=True) as jellyfin:
+                status = jellyfin.return_value.music_libraries
+                status.return_value = [("Music", 3, "Example album")]
+                connect.click().run(timeout=15)
+                self.assertEqual(len(app.get("toast")), 1)
+                self.assertIn("Album count is 3", app.get("toast")[0].proto.body)
+                self.assertTrue(any("Jellyfin accepted the scan request" in item.value for item in app.info))
+
+                status.side_effect = RuntimeError("Connection failed.")
+                next(button for button in app.button if button.label == "Test Jellyfin connection").click().run(timeout=15)
+                self.assertIn("Connection failed.", app.get("toast")[0].proto.body)
+                self.assertFalse(app.error)
+            app.run(timeout=15)
+            self.assertFalse(app.get("toast"))
+            self.assertTrue(any("Jellyfin accepted the scan request" in item.value for item in app.info))
 
 
 if __name__ == "__main__":

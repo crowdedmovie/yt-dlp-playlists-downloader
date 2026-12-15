@@ -84,16 +84,13 @@ def decode_rows(rows: list[dict]) -> tuple[list[Playlist], list[int | None]]:
 def launch(entries, settings, action="run") -> None:
     job = Job.launch(HOME, entries, settings, action, require_idle=action == "run")
     st.session_state.focus_job = job.path.name
-    if action == "run":
-        st.session_state.run_notice = (
-            f"Run {job.path.name[:7]} launched. See Activity for details.", ":material/check_circle:",
-        )
+    st.session_state.action_notice = (
+        f"Run {job.path.name[:7]} launched. See Activity for details.", ":material/check_circle:",
+    )
 
 
 @st.fragment(run_every=2)
 def playlists_panel() -> None:
-    if notice := st.session_state.pop("run_notice", None):
-        st.toast(notice[0], icon=notice[1])
     settings = read_settings(HOME)
     try:
         DOCUMENT.initialize()
@@ -156,9 +153,12 @@ def playlists_panel() -> None:
                     imported.extend(DOCUMENT.parse(upload.getvalue().decode("utf-8-sig")))
                 if imported:
                     set_editor(st.session_state.revision, [*edited, *new_rows(imported)])
+                    st.session_state.action_notice = (
+                        f"Added {len(imported)} playlist(s) to the table.", ":material/check_circle:",
+                    )
                     st.rerun()
             except (ValueError, tomlkit.exceptions.ParseError) as exc:
-                st.error(str(exc))
+                st.toast(str(exc), icon=":material/error:")
 
     has_replace = any(row["mode"] == Mode.REPLACE for row in edited)
     confirm = st.checkbox(
@@ -190,7 +190,7 @@ def playlists_panel() -> None:
             if active_job.status()["status"] in ACTIVE:
                 active_job.request_cancel()
                 st.session_state.focus_job = run_id
-                st.session_state.run_notice = (
+                st.session_state.action_notice = (
                     f"Stop requested for run {run_id[:7]}. See Activity for details.", ":material/stop_circle:",
                 )
             st.rerun()
@@ -211,12 +211,11 @@ def playlists_panel() -> None:
             set_editor(saved, new_rows(entries, from_file=True))
             if start:
                 launch(selection, settings)
+            else:
+                st.session_state.action_notice = ("Playlist changes saved.", ":material/check_circle:")
             st.rerun()
         except (ValueError, OSError, Timeout) as exc:
-            if start:
-                st.toast(str(exc), icon=":material/error:")
-            else:
-                st.error(str(exc))
+            st.toast(str(exc), icon=":material/error:")
 
 
 def reset_normalization() -> None:
@@ -228,7 +227,7 @@ def reset_normalization() -> None:
 def settings_panel(settings: Settings) -> None:
     if st.session_state.pop("playlist_settings_saved", False):
         st.session_state.pop("jellyfin_key_input", None)
-        st.success("Settings saved.")
+        st.toast("Settings saved.", icon=":material/check_circle:")
     with st.form("settings"):
         output = st.text_input("Local output directory", value=settings.output_dir,
                                help="Where finished albums go when Jellyfin publication is off.")
@@ -278,14 +277,16 @@ def settings_panel(settings: Settings) -> None:
         if test_connection:
             libraries = Jellyfin(jellyfin_url.strip(), api_key).music_libraries()
             if libraries:
-                st.success("Connected to Jellyfin and read the music libraries and their albums.")
-                for name, count, sample in libraries:
-                    st.text(f"{name} · {count} album(s)" + (f" · Example: {sample}" if sample else ""))
+                album_count = sum(count for _, count, _ in libraries)
+                st.toast(
+                    f"Connected to Jellyfin and read the music libraries. Album count is {album_count}.",
+                    icon=":material/check_circle:",
+                )
             else:
-                st.warning("Connected to Jellyfin. No music libraries were found.")
+                st.toast("Connected to Jellyfin. No music libraries were found.", icon=":material/warning:")
         if test_directory:
-            directory = check_music_directory(music)
-            st.success(f"Read and write access confirmed for {directory}.")
+            check_music_directory(music)
+            st.toast("Read and write access confirmed for the music directory.", icon=":material/check_circle:")
         if save:
             write_settings(HOME, replace(
                 settings, output_dir=output.strip(), normalize=normalize, publish=publish,
@@ -296,13 +297,11 @@ def settings_panel(settings: Settings) -> None:
             st.session_state.playlist_settings_saved = True
             st.rerun()
     except (ValueError, RuntimeError, OSError, Timeout) as exc:
-        st.error(str(exc))
+        st.toast(str(exc), icon=":material/error:")
 
 
 @st.fragment(run_every=2)
 def runs_panel() -> None:
-    if message := st.session_state.pop("history_notice", ""):
-        st.success(message)
     jobs = {}
     labels = {}
     for job in Job.recent(HOME):
@@ -348,6 +347,9 @@ def runs_panel() -> None:
             st.caption("Cancellation requested")
         elif st.button("Cancel run", key=f"cancel_{selected}"):
             job.request_cancel()
+            st.session_state.action_notice = (
+                f"Stop requested for run {selected[:7]}.", ":material/stop_circle:",
+            )
             st.rerun()
     if scan := state.get("scan"):
         (st.error if scan["status"] == "failed" else st.info)(scan["message"])
@@ -376,7 +378,7 @@ def runs_panel() -> None:
                         launch([(row, replace(previous, mode=retry_mode, target=target or ""))], Settings(**snapshot["settings"]))
                         st.rerun()
                     except (OSError, Timeout, ValueError) as exc:
-                        st.error(str(exc))
+                        st.toast(str(exc), icon=":material/error:")
     if raw:
         if state["status"] in ACTIVE and state["phase"].startswith("Downloading"):
             percentages = re.findall(r"\[download\]\s+([0-9.]+)%", raw)
@@ -398,14 +400,13 @@ def delete_history(jobs: list[Job]) -> None:
         except OSError as exc:
             errors.append(f"{job.path.name[:7]} · {exc}")
     if errors:
-        st.error(f"Deleted {removed} run(s). Some logs could not be removed.")
-        for error in errors:
-            st.text(error)
+        details = "\n\n".join(errors)
+        st.toast(f"Deleted {removed} run(s). Some logs could not be removed.\n\n{details}", icon=":material/error:")
         return
     if removed:
-        st.session_state.history_notice = f"Deleted {removed} run(s) and their logs."
+        st.session_state.action_notice = (f"Deleted {removed} run(s) and their logs.", ":material/check_circle:")
         st.rerun()
-    st.info("No finished runs to delete.")
+    st.toast("No finished runs to delete.", icon=":material/info:")
 
 
 def diagnostic_panel(settings: Settings) -> None:
@@ -445,7 +446,7 @@ def diagnostic_panel(settings: Settings) -> None:
                 launch([(selected + 1, entries[selected])], settings, "diagnostic-source")
             st.rerun()
         except (ValueError, OSError) as exc:
-            st.error(str(exc))
+            st.toast(str(exc), icon=":material/error:")
     st.subheader("Jellyfin scan only")
     st.write("Sends a scan request to the configured Jellyfin server and reports whether it was accepted. "
              "You can use it with publication disabled to retry a scan without downloading or copying files. "
@@ -457,12 +458,14 @@ def diagnostic_panel(settings: Settings) -> None:
             launch([], settings, "scan")
             st.rerun()
         except (ValueError, OSError) as exc:
-            st.error(str(exc))
+            st.toast(str(exc), icon=":material/error:")
 
 
 def main() -> None:
     st.set_page_config(page_title="Playlist Downloader", layout="wide")
     st.title("Playlist Downloader")
+    if notice := st.session_state.pop("action_notice", None):
+        st.toast(notice[0], icon=notice[1])
     try:
         settings = read_settings(HOME)
     except (OSError, ValueError, tomlkit.exceptions.ParseError) as exc:
