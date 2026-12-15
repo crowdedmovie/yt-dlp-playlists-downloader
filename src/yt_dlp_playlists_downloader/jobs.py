@@ -28,6 +28,16 @@ class Job:
     @classmethod
     def launch(
         cls, home: Path, playlists: list[tuple[int, Playlist]], settings: Settings, action: str = "run",
+        *, require_idle: bool = False,
+    ) -> Job:
+        with FileLock(str(home / "jobs" / "launch.lock"), timeout=5):
+            if require_idle and (active := cls.active(home)) is not None:
+                raise ValueError(f"Run {active.path.name[:7]} is still active. Wait for it to finish or stop it.")
+            return cls._launch(home, playlists, settings, action)
+
+    @classmethod
+    def _launch(
+        cls, home: Path, playlists: list[tuple[int, Playlist]], settings: Settings, action: str,
     ) -> Job:
         job = cls(home / "jobs" / uuid4().hex)
         job.path.mkdir(parents=True)
@@ -70,6 +80,20 @@ class Job:
             except FileNotFoundError:
                 continue
         return [cls(path) for _, path in sorted(recent, reverse=True)]
+
+    @classmethod
+    def active(cls, home: Path) -> Job | None:
+        queued = None
+        for job in cls.recent(home):
+            try:
+                status = job.status()["status"]
+            except FileNotFoundError:
+                continue
+            if status == "running":
+                return job
+            if status == "queued" and queued is None:
+                queued = job
+        return queued
 
     def delete_history(self) -> bool:
         """Remove a finished run's logs, request, and result."""

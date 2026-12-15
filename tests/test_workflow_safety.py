@@ -99,6 +99,15 @@ class WorkflowSafetyTests(unittest.TestCase):
         self.assertTrue(active.path.exists())
         self.assertEqual(track.read_bytes(), b"existing track")
 
+    def test_guarded_launch_rejects_an_existing_queued_run(self):
+        with patch("yt_dlp_playlists_downloader.jobs.subprocess.Popen"):
+            first = Job.launch(self.home, [], self.settings, require_idle=True)
+            with self.assertRaisesRegex(ValueError, "still active"):
+                Job.launch(self.home, [], self.settings, require_idle=True)
+            Reporter(first).finish("completed")
+            second = Job.launch(self.home, [], self.settings, require_idle=True)
+        self.assertNotEqual(second.path, first.path)
+
 
 if __name__ == "__main__":
     unittest.main()

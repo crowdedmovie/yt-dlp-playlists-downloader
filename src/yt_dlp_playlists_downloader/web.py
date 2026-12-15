@@ -82,11 +82,18 @@ def decode_rows(rows: list[dict]) -> tuple[list[Playlist], list[int | None]]:
 
 
 def launch(entries, settings, action="run") -> None:
-    st.session_state.focus_job = Job.launch(HOME, entries, settings, action).path.name
+    job = Job.launch(HOME, entries, settings, action, require_idle=action == "run")
+    st.session_state.focus_job = job.path.name
+    if action == "run":
+        st.session_state.run_notice = (
+            f"Run {job.path.name[:7]} launched. See Activity for details.", ":material/check_circle:",
+        )
 
 
 @st.fragment(run_every=2)
 def playlists_panel() -> None:
+    if notice := st.session_state.pop("run_notice", None):
+        st.toast(notice[0], icon=notice[1])
     settings = read_settings(HOME)
     try:
         DOCUMENT.initialize()
@@ -158,15 +165,39 @@ def playlists_panel() -> None:
         "Confirm any selected album replacements for this run", key=f"confirm_{editor_key}",
         help="Allows the selected playlists in Replace mode to swap their complete albums.",
     ) if has_replace else False
-    selection_column, save_column, start_column = st.columns([3, 1, 1], vertical_alignment="bottom")
+    active_job = Job.active(HOME)
+    stopping = active_job is not None and active_job.is_set()
+    selection_column, save_column, start_column, stop_column = st.columns([3, 1, 1, 1], vertical_alignment="bottom")
     chosen_row = selection_column.number_input(
         "Row to download (0 for all)", min_value=0, step=1,
         help="Use 0 for the whole table, or enter a row number starting at 1 to download just that playlist.",
     )
     save = save_column.button("Save changes", width="stretch", disabled=bool(file_error or conflict),
                               help="Write table edits to the TOML file.")
-    start = start_column.button("Start", type="primary", width="stretch", disabled=bool(file_error or conflict),
-                                help="Save the table and download the selected playlists.")
+    start = start_column.button(
+        "Start", type="primary", width="stretch", disabled=bool(file_error or conflict or active_job),
+        help="Save the table and download the selected playlists when there is no active run.",
+    )
+    run_id = active_job.path.name if active_job else ""
+    stop = stop_column.button(
+        "Stop", key=f"stop_run_{run_id}", width="stretch", disabled=not active_job or stopping,
+        help="Request cancellation of the active run. You can start again after it stops.",
+    )
+    if active_job:
+        st.caption(f"Run {run_id[:7]} {'is stopping' if stopping else 'is active'}. See Activity for details.")
+    if stop and active_job:
+        try:
+            if active_job.status()["status"] in ACTIVE:
+                active_job.request_cancel()
+                st.session_state.focus_job = run_id
+                st.session_state.run_notice = (
+                    f"Stop requested for run {run_id[:7]}. See Activity for details.", ":material/stop_circle:",
+                )
+            st.rerun()
+        except FileNotFoundError:
+            st.rerun()
+        except (OSError, Timeout) as exc:
+            st.toast(f"Could not stop run {run_id[:7]}: {exc}", icon=":material/error:")
     if save or start:
         try:
             entries, indices = decode_rows(edited)
@@ -182,7 +213,10 @@ def playlists_panel() -> None:
                 launch(selection, settings)
             st.rerun()
         except (ValueError, OSError, Timeout) as exc:
-            st.error(str(exc))
+            if start:
+                st.toast(str(exc), icon=":material/error:")
+            else:
+                st.error(str(exc))
 
 
 def reset_normalization() -> None:
@@ -318,6 +352,7 @@ def runs_panel() -> None:
     if scan := state.get("scan"):
         (st.error if scan["status"] == "failed" else st.info)(scan["message"])
     batch = dict(snapshot["playlists"])
+    can_retry = bool(batch and state["results"] and snapshot["action"] == "run" and Job.active(HOME) is None)
     for result in state["results"]:
         row = result["row"]
         row_key = f"{selected}_{row}"
@@ -336,11 +371,11 @@ def runs_panel() -> None:
                 target = st.selectbox("Destination album", list(candidates), format_func=candidates.__getitem__,
                                       key=f"retry_target_{row_key}") if candidates else previous.target
                 label = "Replace album and retry" if retry_mode == Mode.REPLACE else "Retry playlist"
-                if st.button(label, key=f"retry_{row_key}", disabled=state["status"] in ACTIVE):
+                if st.button(label, key=f"retry_{row_key}", disabled=not can_retry):
                     try:
                         launch([(row, replace(previous, mode=retry_mode, target=target or ""))], Settings(**snapshot["settings"]))
                         st.rerun()
-                    except (OSError, ValueError) as exc:
+                    except (OSError, Timeout, ValueError) as exc:
                         st.error(str(exc))
     if raw:
         if state["status"] in ACTIVE and state["phase"].startswith("Downloading"):

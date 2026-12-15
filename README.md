@@ -16,7 +16,7 @@ python -m pip install -e .
 python main.py
 ```
 
-In the **Playlists** tab, paste playlist links or import a TOML file, set the album metadata, then select **Start**. Follow the run in **Activity**. Use Streamlit's appearance menu to switch between light and dark.
+In the **Playlists** tab, paste playlist links or import a TOML file, set the album metadata, then select **Start**. Follow the run in **Activity**. While a run is queued or running, **Start** is disabled. Use **Stop** to request cancellation and wait for the run to stop before starting again. Use Streamlit's appearance menu to switch between light and dark.
 
 The interface shows the path to its shared `playlists.toml`. An external edit appears in the table within a few seconds. **Save changes** writes table edits to the file. **Start** also saves them before taking a snapshot for the run. [Example playlist file](playlists.toml)
 
