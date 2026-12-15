@@ -1,8 +1,13 @@
 # yt-dlp-playlists-downloader
 
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB)](https://www.python.org/)
+[![GPLv3](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
+
 `yt-dlp-playlists-downloader` is a Python app that downloads playlist tracks with `yt-dlp`, organizes them into artist and album folders, and applies ID3 metadata from TOML files.
 
 It works well for YouTube and SoundCloud playlists because media extraction is handled by `yt-dlp`.
+
+The [backlog](BACKLOG.md) records the planned Streamlit migration and Jellyfin workflow.
 
 ## Preview
 
