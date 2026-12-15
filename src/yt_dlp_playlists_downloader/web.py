@@ -11,9 +11,11 @@ import streamlit as st
 import tomlkit
 from filelock import Timeout
 
+from yt_dlp_playlists_downloader.jellyfin import Jellyfin
 from yt_dlp_playlists_downloader.jobs import ACTIVE, Job
+from yt_dlp_playlists_downloader.library import check_music_directory
 from yt_dlp_playlists_downloader.settings import (
-    Mode, Playlist, PlaylistDocument, Settings, data_home, read_settings, write_settings,
+    NORMALIZATION_LIMITS, Mode, Playlist, PlaylistDocument, Settings, data_home, read_settings, write_settings,
 )
 
 HOME = data_home()
@@ -27,6 +29,22 @@ MODE_LABELS = {
 LABELS = {
     "url": "Playlist URL", "album": "Album", "album_artist": "Album artist",
     "artist": "Track artist override", "year": "Year", "genre": "Genre", "cover": "Cover URL or path",
+}
+COLUMN_HELP = {
+    "url": "The YouTube or SoundCloud playlist to download.",
+    "album": "Album tag for every track. A blank value uses the source playlist title.",
+    "album_artist": "Optional album-level artist. Each track keeps its own artist.",
+    "artist": "Optional artist override for all tracks in this playlist.",
+    "year": "Optional four-digit release year.",
+    "genre": "Optional genre for every track in this album.",
+    "cover": "Optional image URL or filesystem path visible to the app.",
+}
+NORMALIZATION_INPUTS = {
+    "target_lufs": ("Target loudness (LUFS)", "Average perceived loudness to aim for."),
+    "target_peak": ("Target true peak (dBTP)", "Peak ceiling applied during normalization, before MP3 encoding."),
+    "loudness_range": ("Target loudness range (LU)", "Target difference between quieter and louder parts of a track."),
+    "max_encoded_peak": ("Maximum encoded peak (dBTP)", "Highest accepted true peak measured on the finished MP3."),
+    "loudness_tolerance": ("Loudness tolerance (LU)", "Allowed difference from the target loudness on the finished MP3."),
 }
 ENTRY_KEYS = [field.name for field in fields(Playlist)]
 EDITOR_COLUMNS = [*ENTRY_KEYS, "_original"]
@@ -93,8 +111,14 @@ def playlists_panel() -> None:
     st.caption(str(DOCUMENT.path))
     editor_key = f"playlist_editor_{st.session_state.editor_version}"
     frame = pd.DataFrame(st.session_state.rows, columns=EDITOR_COLUMNS, dtype="string")
-    column_config = {key: st.column_config.TextColumn(label) for key, label in LABELS.items()}
-    column_config["mode"] = st.column_config.SelectboxColumn("Mode", options=list(MODE_LABELS), default=Mode.CREATE)
+    column_config = {
+        key: st.column_config.TextColumn(label, help=COLUMN_HELP[key]) for key, label in LABELS.items()
+    }
+    column_config["mode"] = st.column_config.SelectboxColumn(
+        "Mode", options=list(MODE_LABELS), default=Mode.CREATE,
+        help="**Create** skips existing albums. **Add** appends missing tracks. "
+        "**Replace** swaps in the complete new album after confirmation.",
+    )
     column_config["_original"] = None
     column_config["target"] = None
     edited = st.data_editor(
@@ -109,8 +133,10 @@ def playlists_panel() -> None:
             st.rerun()
 
     with st.expander("Add playlist links or import TOML"):
-        pasted = st.text_area("Playlist URLs", placeholder="Paste one or more playlist links")
-        upload = st.file_uploader("Playlist file", type=["toml"])
+        pasted = st.text_area("Playlist URLs", placeholder="Paste one or more playlist links",
+                              help="Paste one YouTube or SoundCloud playlist URL per line.")
+        upload = st.file_uploader("Playlist file", type=["toml"],
+                                 help="Import playlist rows and metadata from a TOML file.")
         if st.button("Add to table"):
             try:
                 imported = [Playlist.parse({"url": value}) for value in pasted.split()]
@@ -122,15 +148,20 @@ def playlists_panel() -> None:
             except (ValueError, tomlkit.exceptions.ParseError) as exc:
                 st.error(str(exc))
 
-    first, second = st.columns(2)
-    chosen_row = first.number_input("Playlist row (0 for all)", min_value=0, step=1)
-    mode_help = " · ".join(f"{mode}: {label}" for mode, label in MODE_LABELS.items())
-    second.caption(mode_help)
     has_replace = any(row["mode"] == Mode.REPLACE for row in edited)
-    confirm = st.checkbox("Confirm any selected album replacements for this run", key=f"confirm_{editor_key}") if has_replace else False
-    first, second = st.columns(2)
-    save = first.button("Save changes", disabled=bool(file_error or conflict))
-    start = second.button("Start", type="primary", disabled=bool(file_error or conflict))
+    confirm = st.checkbox(
+        "Confirm any selected album replacements for this run", key=f"confirm_{editor_key}",
+        help="Allows the selected playlists in Replace mode to swap their complete albums.",
+    ) if has_replace else False
+    selection_column, save_column, start_column = st.columns([3, 1, 1], vertical_alignment="bottom")
+    chosen_row = selection_column.number_input(
+        "Row to download (0 for all)", min_value=0, step=1,
+        help="Use 0 for the whole table, or enter a row number starting at 1 to download just that playlist.",
+    )
+    save = save_column.button("Save changes", width="stretch", disabled=bool(file_error or conflict),
+                              help="Write table edits to the TOML file.")
+    start = start_column.button("Start", type="primary", width="stretch", disabled=bool(file_error or conflict),
+                                help="Save the table and download the selected playlists.")
     if save or start:
         try:
             entries, indices = decode_rows(edited)
@@ -149,23 +180,84 @@ def playlists_panel() -> None:
             st.error(str(exc))
 
 
+def reset_normalization() -> None:
+    defaults = Settings("")
+    for key in NORMALIZATION_INPUTS:
+        st.session_state[f"normalization_{key}"] = getattr(defaults, key)
+
+
 def settings_panel(settings: Settings) -> None:
+    if st.session_state.pop("playlist_settings_saved", False):
+        st.session_state.pop("jellyfin_key_input", None)
+        st.success("Settings saved.")
     with st.form("settings"):
-        output = st.text_input("Local output directory", value=settings.output_dir)
-        normalize = st.toggle("Normalize audio", value=settings.normalize)
-        publish = st.toggle("Publish to Jellyfin", value=settings.publish)
-        with st.expander("Connection and file settings"):
-            jellyfin_url = st.text_input("Jellyfin server URL", value=settings.jellyfin_url)
-            music = st.text_input("Jellyfin music directory", value=settings.jellyfin_music_dir)
-            stage = st.text_input("Jellyfin staging directory (optional)", value=settings.staging_dir)
-            cookies = st.text_input("yt-dlp cookies file (optional)", value=settings.cookies_file)
-            st.caption("Set JELLYFIN_API_KEY in the application environment for Jellyfin requests.")
-        if st.form_submit_button("Save settings"):
-            try:
-                write_settings(HOME, Settings(output, publish, normalize, jellyfin_url, music, stage, cookies))
-                st.success("Settings saved.")
-            except (ValueError, OSError, Timeout) as exc:
-                st.error(str(exc))
+        output = st.text_input("Local output directory", value=settings.output_dir,
+                               help="Where finished albums go when Jellyfin publication is off.")
+        normalize = st.toggle("Normalize audio", value=settings.normalize,
+                              help="Apply loudness normalization to newly downloaded tracks.")
+        with st.expander("Normalization settings"):
+            normalization = {}
+            for key, (label, help_text) in NORMALIZATION_INPUTS.items():
+                widget_key = f"normalization_{key}"
+                st.session_state.setdefault(widget_key, float(getattr(settings, key)))
+                minimum, maximum = NORMALIZATION_LIMITS[key]
+                normalization[key] = st.number_input(label, min_value=minimum, max_value=maximum,
+                                                     step=0.1, key=widget_key, help=help_text)
+            st.form_submit_button("Restore normalization defaults", on_click=reset_normalization,
+                                  help="Reset the displayed numbers. Select Save settings to apply them.")
+        publish = st.toggle("Publish to Jellyfin", value=settings.publish,
+                            help="Copy finished albums to the Jellyfin music directory and request a library scan.")
+        with st.expander("Jellyfin connection and filesystem"):
+            jellyfin_url = st.text_input("Jellyfin server URL", value=settings.jellyfin_url,
+                                        help="Base URL of your server, including any port or base path.")
+            new_key = st.text_input(
+                "Jellyfin API key", type="password", key="jellyfin_key_input",
+                placeholder="Key saved" if settings.jellyfin_api_key else "Enter an API key",
+                help="Enter a new key to replace the saved key. A blank field keeps the saved key "
+                "or uses JELLYFIN_API_KEY if no key is saved.",
+            )
+            test_connection = st.form_submit_button("Test Jellyfin connection",
+                                                    help="Read the music libraries and query their albums.")
+            music = st.text_input(
+                "Jellyfin music directory (absolute filesystem path)", value=settings.jellyfin_music_dir,
+                help="The music folder as seen by this app. Use a mounted filesystem path for remote storage.",
+            )
+            test_directory = st.form_submit_button(
+                "Test music directory access", help="Check that this app can list the folder and create and remove a test file.",
+            )
+            stage = st.text_input(
+                "Jellyfin staging directory (optional)", value=settings.staging_dir,
+                help="Temporary workspace for preparing verified albums before publication. "
+                "Use the same filesystem as the music directory, outside the scanned library. "
+                "Leave blank to use a sibling folder automatically.",
+            )
+        cookies = st.text_input("yt-dlp cookies file (optional)", value=settings.cookies_file,
+                                help="Path to a cookies file yt-dlp should use for source requests.")
+        save = st.form_submit_button("Save settings", type="primary", help="Apply these settings to future runs.")
+    api_key = new_key.strip() or settings.jellyfin_api_key
+    try:
+        if test_connection:
+            libraries = Jellyfin(jellyfin_url.strip(), api_key).music_libraries()
+            if libraries:
+                st.success("Connected to Jellyfin and read the music libraries and their albums.")
+                for name, count, sample in libraries:
+                    st.text(f"{name} · {count} album(s)" + (f" · Example: {sample}" if sample else ""))
+            else:
+                st.warning("Connected to Jellyfin. No music libraries were found.")
+        if test_directory:
+            directory = check_music_directory(music)
+            st.success(f"Read and write access confirmed for {directory}.")
+        if save:
+            write_settings(HOME, replace(
+                settings, output_dir=output.strip(), normalize=normalize, publish=publish,
+                jellyfin_url=jellyfin_url.strip(), jellyfin_music_dir=music.strip(),
+                staging_dir=stage.strip(), cookies_file=cookies.strip(), jellyfin_api_key=api_key,
+                **normalization,
+            ))
+            st.session_state.playlist_settings_saved = True
+            st.rerun()
+    except (ValueError, RuntimeError, OSError, Timeout) as exc:
+        st.error(str(exc))
 
 
 @st.fragment(run_every=2)

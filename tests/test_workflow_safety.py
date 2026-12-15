@@ -2,10 +2,12 @@
 
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from yt_dlp_playlists_downloader.jobs import Job
 from yt_dlp_playlists_downloader.library import Library
 from yt_dlp_playlists_downloader.media import DownloadError, Inventory, download
 from yt_dlp_playlists_downloader.settings import Playlist, PlaylistDocument, Settings
@@ -66,6 +68,12 @@ class WorkflowSafetyTests(unittest.TestCase):
             self.assertIn("1/2", warning)
             with self.assertRaisesRegex(DownloadError, "1/2"):
                 download(playlist, self.settings, inventory, self.home, self.cancel, print)
+
+    def test_jellyfin_key_stays_out_of_the_job_snapshot(self):
+        settings = replace(self.settings, publish=True, jellyfin_api_key="test-key")
+        with patch("yt_dlp_playlists_downloader.jobs.subprocess.Popen"):
+            job = Job.launch(self.home, [], settings, "scan")
+        self.assertNotIn("jellyfin_api_key", job.request()["settings"])
 
 
 if __name__ == "__main__":

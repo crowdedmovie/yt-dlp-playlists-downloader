@@ -47,9 +47,13 @@ By default, the app writes finished files to the local output directory shown in
 
 Create and add can publish available tracks when the source has unavailable entries. The batch reports partial results so you can retry in add mode. Replace requires every listed track.
 
-To publish to Jellyfin, set `JELLYFIN_API_KEY` in the environment before launching the app. In **Settings**, enter the Jellyfin server URL and the writable music directory visible to this machine. Enable **Publish to Jellyfin** and save. This applies to subsequent batches. The app requests a scan after a batch publishes files. Use **Request Jellyfin scan** in **Diagnostics** or `--scan-only` to retry the scan separately.
+To publish to Jellyfin, enter the server URL, API key and absolute music directory path in **Settings**. The saved API key takes precedence over `JELLYFIN_API_KEY`. **Test Jellyfin connection** checks access to the music libraries and their albums. **Test music directory access** checks that the app can list the folder and write and remove a temporary file. The tests use the current form values.
 
-The app stages album changes outside the destination, on the same filesystem. If the Jellyfin music directory's parent is unsuitable, configure a writable Jellyfin staging directory on that filesystem, outside the music directory.
+Enable **Publish to Jellyfin** and save to publish subsequent batches and request a scan after copying. Use **Request Jellyfin scan** in **Diagnostics** or `--scan-only` to retry the scan separately.
+
+The Jellyfin staging directory holds temporary album files for publication. It must be on the same filesystem as the music directory and outside it. Leave it blank to use a sibling folder automatically.
+
+Under **Normalization settings**, adjust the loudness, peak and range targets and the validation limits for the encoded MP3. **Restore normalization defaults** resets the displayed values. Select **Save settings** to apply them.
 
 ## Workflow diagnostic
 

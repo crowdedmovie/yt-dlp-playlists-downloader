@@ -66,7 +66,7 @@ def publish_album(
             while (candidate / filename).exists():
                 filename = f"{number:03d} - {name(track.title)}-{uuid4().hex[:8]}.mp3"
             events.progress(f"Preparing track {index}/{len(tracks)} · {track.title}")
-            encode_track(track, candidate / filename, number, playlist, artwork, settings.normalize, cancel, events.log)
+            encode_track(track, candidate / filename, number, playlist, artwork, settings, cancel, events.log)
         folder_cover = any((candidate / basename).exists() for basename in ("cover.jpg", "folder.jpg", "folder.png"))
         if artwork and (not append or not folder_cover):
             (candidate / "cover.jpg").write_bytes(artwork)
@@ -130,10 +130,10 @@ def run(
     if action == "scan":
         check_cancel(cancel)
         events.progress("Requesting a Jellyfin scan")
-        Jellyfin(settings.jellyfin_url).scan()
+        Jellyfin(settings.jellyfin_url, settings.jellyfin_api_key).scan()
         events.scan("requested", "Jellyfin accepted the scan request.")
         return "completed"
-    jellyfin = Jellyfin(settings.jellyfin_url) if settings.publish else None
+    jellyfin = Jellyfin(settings.jellyfin_url, settings.jellyfin_api_key) if settings.publish else None
     library = Library(settings)
     lock = FileLock(str(library.root / ".playlist-downloader.lock"), timeout=0.25)
     events.progress("Waiting for access to the music destination")

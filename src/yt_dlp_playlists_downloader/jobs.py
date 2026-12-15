@@ -7,14 +7,14 @@ import os
 import subprocess
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
 from .media import Cancelled
-from .settings import Playlist, Settings, atomic_write
+from .settings import Playlist, Settings, atomic_write, read_settings
 from .workflow import Result, run
 
 ACTIVE = {"queued", "running"}
@@ -31,6 +31,7 @@ class Job:
         job = cls(home / "jobs" / uuid4().hex)
         job.path.mkdir(parents=True)
         settings_payload = asdict(settings)
+        settings_payload.pop("jellyfin_api_key")
         for field in ("output_dir", "jellyfin_music_dir", "staging_dir", "cookies_file"):
             if settings_payload[field]:
                 settings_payload[field] = str(Path(settings_payload[field]).expanduser().resolve())
@@ -148,7 +149,11 @@ def worker(path: Path) -> None:
         try:
             request = job.request()
             playlists = [(row, Playlist(**values)) for row, values in request["playlists"]]
-            state = run(playlists, Settings(**request["settings"]), job, reporter, request["action"])
+            settings = Settings(**request["settings"])
+            action = request["action"]
+            if settings.publish or action == "scan":
+                settings = replace(settings, jellyfin_api_key=read_settings(path.parent.parent).jellyfin_api_key)
+            state = run(playlists, settings, job, reporter, action)
         except Cancelled as exc:
             reporter.finish("cancelled", str(exc))
         except Exception as exc:

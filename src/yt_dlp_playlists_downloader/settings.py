@@ -6,7 +6,7 @@ import os
 import re
 import sys
 import tempfile
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from enum import StrEnum
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -19,6 +19,15 @@ class Mode(StrEnum):
     CREATE = "create"
     ADD = "add"
     REPLACE = "replace"
+
+
+NORMALIZATION_LIMITS = {
+    "target_lufs": (-70.0, -5.0),
+    "target_peak": (-9.0, 0.0),
+    "loudness_range": (1.0, 50.0),
+    "max_encoded_peak": (-9.0, 0.0),
+    "loudness_tolerance": (0.1, 10.0),
+}
 
 
 @dataclass(frozen=True)
@@ -76,6 +85,20 @@ class Settings:
     jellyfin_music_dir: str = ""
     staging_dir: str = ""
     cookies_file: str = ""
+    jellyfin_api_key: str = field(default="", repr=False)
+    target_lufs: float = -15.0
+    target_peak: float = -2.0
+    loudness_range: float = 11.0
+    max_encoded_peak: float = -1.5
+    loudness_tolerance: float = 1.5
+
+    def __post_init__(self) -> None:
+        for key, (minimum, maximum) in NORMALIZATION_LIMITS.items():
+            value = getattr(self, key)
+            if type(value) not in (int, float) or not minimum <= value <= maximum:
+                raise ValueError(f"{key} must be between {minimum:g} and {maximum:g}.")
+        if self.max_encoded_peak < self.target_peak:
+            raise ValueError("The maximum encoded peak must be at least as high as the target true peak.")
 
 
 def data_home() -> Path:
@@ -116,9 +139,14 @@ def read_settings(home: Path) -> Settings:
     values = asdict(Settings(str(home / "Output")))
     for key, default in values.items():
         if key in raw:
-            if not isinstance(raw[key], type(default)):
+            if key in NORMALIZATION_LIMITS:
+                if type(raw[key]) not in (int, float):
+                    raise ValueError(f"{key} must be numeric.")
+                values[key] = float(raw[key])
+            elif not isinstance(raw[key], type(default)):
                 raise ValueError(f"{key} must be a {type(default).__name__}.")
-            values[key] = raw[key]
+            else:
+                values[key] = raw[key]
     return Settings(**values)
 
 

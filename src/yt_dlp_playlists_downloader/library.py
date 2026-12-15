@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import unicodedata
 from dataclasses import dataclass
 from hashlib import sha256
@@ -34,6 +35,20 @@ def name(text: str) -> str:
 
 def resolve_path(value: str) -> Path:
     return Path(value).expanduser().resolve()
+
+
+def check_music_directory(value: str) -> Path:
+    directory = Path(value.strip()).expanduser()
+    if not directory.is_absolute():
+        raise ValueError("Enter the absolute filesystem path to the Jellyfin music directory.")
+    if not directory.is_dir():
+        raise ValueError("The Jellyfin music directory does not exist or cannot be accessed.")
+    with os.scandir(directory) as entries:
+        next(entries, None)
+    with tempfile.NamedTemporaryFile(dir=directory, prefix=".playlist-access-") as probe:
+        probe.write(b"playlist directory access check")
+        probe.flush()
+    return directory.resolve()
 
 
 @dataclass(frozen=True)
