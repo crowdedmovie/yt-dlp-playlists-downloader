@@ -19,10 +19,10 @@ class Jellyfin:
         token = api_key.strip() or os.environ.get("JELLYFIN_API_KEY", "").strip()
         if not token:
             raise ValueError("Enter a Jellyfin API key in Settings or set JELLYFIN_API_KEY.")
-        if any(not 33 <= ord(character) <= 126 for character in token):
-            raise ValueError("Enter a Jellyfin API key without spaces or line breaks.")
+        if any(not 33 <= ord(character) <= 126 or character in '\",\\' for character in token):
+            raise ValueError("Enter the Jellyfin API key exactly as shown in the server dashboard.")
         self.base = base.rstrip("/")
-        self.headers = {"X-Emby-Token": token}
+        self.headers = {"Authorization": f'MediaBrowser Token="{token}"'}
 
     def request(self, method: str, path: str, timeout: int = 20, **options) -> requests.Response:
         response = requests.request(

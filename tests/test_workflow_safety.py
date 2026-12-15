@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from yt_dlp_playlists_downloader.jellyfin import Jellyfin
 from yt_dlp_playlists_downloader.jobs import Job
 from yt_dlp_playlists_downloader.library import Library
 from yt_dlp_playlists_downloader.media import DownloadError, Inventory, download
@@ -74,6 +75,13 @@ class WorkflowSafetyTests(unittest.TestCase):
         with patch("yt_dlp_playlists_downloader.jobs.subprocess.Popen"):
             job = Job.launch(self.home, [], settings, "scan")
         self.assertNotIn("jellyfin_api_key", job.request()["settings"])
+
+    def test_jellyfin_uses_current_authorization_header(self):
+        jellyfin = Jellyfin("http://localhost:8096", "test-key")
+        with patch("yt_dlp_playlists_downloader.jellyfin.requests.request") as request:
+            request.return_value.status_code = 204
+            jellyfin.scan()
+        self.assertEqual(request.call_args.kwargs["headers"], {"Authorization": 'MediaBrowser Token="test-key"'})
 
 
 if __name__ == "__main__":
