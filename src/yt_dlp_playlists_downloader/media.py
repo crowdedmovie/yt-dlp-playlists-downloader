@@ -23,9 +23,6 @@ from PIL import Image
 from .settings import Playlist, Settings
 
 SOURCE_TAG = "playlist-downloader-source"
-TARGET_LUFS = -15
-PEAK_TARGET = -2
-MAX_PEAK = -1.5
 
 
 class Cancelled(Exception):
@@ -212,12 +209,12 @@ def cover_bytes(source: str | Path | None) -> bytes | None:
         return jpeg.getvalue()
 
 
-def loudness(path: Path, cancel) -> dict:
+def loudness(path: Path, targets: str, cancel) -> dict:
     output = command(
         [
             "ffmpeg", "-hide_banner", "-nostdin", "-i", str(path),
             "-map", "0:a:0", "-af",
-            f"loudnorm=I={TARGET_LUFS}:TP={PEAK_TARGET}:LRA=11:print_format=json", "-f", "null", "-",
+            f"{targets}:print_format=json", "-f", "null", "-",
         ],
         cancel,
     )
@@ -229,19 +226,20 @@ def loudness(path: Path, cancel) -> dict:
 
 def encode_track(
     track: Track, target: Path, number: int, playlist: Playlist, custom_cover: bytes | None,
-    normalize: bool, cancel, log,
+    settings: Settings, cancel, log,
 ) -> None:
     args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", str(track.path),
             "-map", "0:a:0", "-map_metadata", "-1"]
-    if normalize:
-        stats = loudness(track.path, cancel)
+    if settings.normalize:
+        targets = f"loudnorm=I={settings.target_lufs}:TP={settings.target_peak}:LRA={settings.loudness_range}"
+        stats = loudness(track.path, targets, cancel)
         measurements = [float(stats[key]) for key in ("input_i", "input_tp", "input_lra", "input_thresh")]
         offset = float(stats["target_offset"])
         if all(math.isfinite(value) for value in [*measurements, offset]):
             integrated, peak, loudness_range, threshold = measurements
             args += [
                 "-af",
-                f"loudnorm=I={TARGET_LUFS}:TP={PEAK_TARGET}:LRA=11:measured_I={integrated}:"
+                f"{targets}:measured_I={integrated}:"
                 f"measured_TP={peak}:measured_LRA={loudness_range}:measured_thresh={threshold}:"
                 f"offset={offset}:linear=true",
                 "-ar", "48000",
@@ -250,16 +248,16 @@ def encode_track(
             log(f"{track.title}: no measurable loudness; audio level retained.")
     args += ["-c:a", "libmp3lame", "-q:a", "2", str(target)]
     command(args, cancel)
-    if normalize:
-        measured = loudness(target, cancel)
+    if settings.normalize:
+        measured = loudness(target, targets, cancel)
         integrated = float(measured["input_i"])
         peak = float(measured["input_tp"])
-        if peak > MAX_PEAK:
-            raise RuntimeError(f"{track.title}: encoded peak {peak:.1f} dBTP exceeds {MAX_PEAK} dBTP.")
+        if peak > settings.max_encoded_peak:
+            raise RuntimeError(f"{track.title}: encoded peak {peak:.1f} dBTP exceeds {settings.max_encoded_peak:g} dBTP.")
         if math.isfinite(integrated):
             log(f"{track.title}: {integrated:.1f} LUFS, {peak:.1f} dBTP")
-            if abs(integrated - TARGET_LUFS) > 1.5:
-                raise RuntimeError(f"{track.title}: output is outside the 1.5 LU tolerance.")
+            if abs(integrated - settings.target_lufs) > settings.loudness_tolerance:
+                raise RuntimeError(f"{track.title}: output is outside the {settings.loudness_tolerance:g} LU tolerance.")
     tags = ID3()
     for frame, value in (
         (TIT2, track.title), (TALB, playlist.album), (TPE1, track.artist), (TPE2, playlist.album_artist),

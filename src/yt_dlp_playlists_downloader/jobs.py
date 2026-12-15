@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
 from .media import Cancelled
-from .settings import Playlist, Settings, atomic_write
+from .settings import Playlist, Settings, atomic_write, read_settings
 from .workflow import Result, run
 
 ACTIVE = {"queued", "running"}
@@ -27,10 +28,21 @@ class Job:
     @classmethod
     def launch(
         cls, home: Path, playlists: list[tuple[int, Playlist]], settings: Settings, action: str = "run",
+        *, require_idle: bool = False,
+    ) -> Job:
+        with FileLock(str(home / "jobs" / "launch.lock"), timeout=5):
+            if require_idle and (active := cls.active(home)) is not None:
+                raise ValueError(f"Run {active.path.name[:7]} is still active. Wait for it to finish or stop it.")
+            return cls._launch(home, playlists, settings, action)
+
+    @classmethod
+    def _launch(
+        cls, home: Path, playlists: list[tuple[int, Playlist]], settings: Settings, action: str,
     ) -> Job:
         job = cls(home / "jobs" / uuid4().hex)
         job.path.mkdir(parents=True)
         settings_payload = asdict(settings)
+        settings_payload.pop("jellyfin_api_key")
         for field in ("output_dir", "jellyfin_music_dir", "staging_dir", "cookies_file"):
             if settings_payload[field]:
                 settings_payload[field] = str(Path(settings_payload[field]).expanduser().resolve())
@@ -61,10 +73,37 @@ class Job:
 
     @classmethod
     def recent(cls, home: Path) -> list[Job]:
-        statuses = (home / "jobs").glob("*/status.json")
-        return [cls(path.parent) for path in sorted(
-            statuses, key=lambda path: path.parent.stat().st_ctime, reverse=True
-        )]
+        recent = []
+        for path in (home / "jobs").glob("*/status.json"):
+            try:
+                recent.append((path.parent.stat().st_ctime, path.parent))
+            except FileNotFoundError:
+                continue
+        return [cls(path) for _, path in sorted(recent, reverse=True)]
+
+    @classmethod
+    def active(cls, home: Path) -> Job | None:
+        queued = None
+        for job in cls.recent(home):
+            try:
+                status = job.status()["status"]
+            except FileNotFoundError:
+                continue
+            if status == "running":
+                return job
+            if status == "queued" and queued is None:
+                queued = job
+        return queued
+
+    def delete_history(self) -> bool:
+        """Remove a finished run's logs, request, and result."""
+        try:
+            if self.status()["status"] in ACTIVE:
+                return False
+            shutil.rmtree(self.path)
+        except FileNotFoundError:
+            return False
+        return True
 
     def status(self, check_worker: bool = True) -> dict:
         state = json.loads((self.path / "status.json").read_text(encoding="utf-8"))
@@ -148,7 +187,11 @@ def worker(path: Path) -> None:
         try:
             request = job.request()
             playlists = [(row, Playlist(**values)) for row, values in request["playlists"]]
-            state = run(playlists, Settings(**request["settings"]), job, reporter, request["action"])
+            settings = Settings(**request["settings"])
+            action = request["action"]
+            if settings.publish or action == "scan":
+                settings = replace(settings, jellyfin_api_key=read_settings(path.parent.parent).jellyfin_api_key)
+            state = run(playlists, settings, job, reporter, action)
         except Cancelled as exc:
             reporter.finish("cancelled", str(exc))
         except Exception as exc:
