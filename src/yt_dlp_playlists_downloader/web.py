@@ -104,6 +104,10 @@ def playlist_editor(rows: list[dict], widget_key: str, *, default_mode: Mode = M
     column_config["mode"] = st.column_config.SelectboxColumn("Mode", options=list(MODE_LABELS), default=default_mode)
     column_config["_original"] = None
     column_config["target"] = None
+    st.caption(
+        "**Create** skips existing albums · **Add** appends missing tracks · "
+        "**Replace** swaps in the complete album after validation"
+    )
     edited = st.data_editor(
         frame, hide_index=True, num_rows="dynamic", key=widget_key, width="stretch",
         column_config=column_config, disabled=["_original", "target"],
