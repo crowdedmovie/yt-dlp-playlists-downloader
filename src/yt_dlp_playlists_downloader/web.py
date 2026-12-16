@@ -616,13 +616,6 @@ def main() -> None:
     except (OSError, ValueError, tomlkit.exceptions.ParseError) as exc:
         st.error(f"Settings error: {exc}")
         return
-    with st.popover("Download modes"):
-        st.markdown(
-            "- **Create if absent** skips albums that already exist.\n"
-            "- **Add missing tracks** appends new tracks and keeps existing tracks and numbering.\n"
-            "- **Replace album** swaps in the complete new album after validation. On a scheduled playlist, "
-            "selecting Replace authorizes replacement on every run."
-        )
     playlists, scheduled, activity, options, diagnostic = st.tabs(
         ["Playlists", "Scheduled tasks", "Activity", "Settings", "Diagnostics"]
     )
