@@ -129,6 +129,7 @@ def run(
 ) -> str:
     if action == "scan":
         check_cancel(cancel)
+        events.started()
         events.progress("Requesting a Jellyfin scan")
         Jellyfin(settings.jellyfin_url, settings.jellyfin_api_key).scan()
         events.scan("requested", "Jellyfin accepted the scan request.")
@@ -148,6 +149,8 @@ def run(
     errors = False
     stopped = False
     try:
+        check_cancel(cancel)
+        events.started()
         library.recover(events.log)
         if action in {"diagnostic", "diagnostic-source"}:
             diagnostic(library, settings, jellyfin, playlists if action == "diagnostic-source" else [], cancel, events)

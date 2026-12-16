@@ -18,6 +18,7 @@ dependencies = [
     "pandas>=2.2,<4",
     "streamlit>=1.62,<2",
     "tomlkit>=0.13,<1",
+    "tzdata>=2024.1",
     "yt-dlp[default]",
 ]
 

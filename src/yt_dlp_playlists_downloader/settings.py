@@ -187,7 +187,10 @@ class PlaylistDocument:
                 raise ValueError(f"Playlist {index}: {exc}") from exc
         return playlists
 
-    def save(self, expected: str, playlists: list[Playlist], indices: list[int | None]) -> str:
+    def save(
+        self, expected: str, playlists: list[Playlist], indices: list[int | None],
+        *, schedule: dict | None = None,
+    ) -> str:
         with FileLock(str(self.path) + ".lock", timeout=5):
             if self.text() != expected:
                 raise ValueError("The playlist file changed on disk. Reload it or reapply your draft.")
@@ -205,6 +208,13 @@ class PlaylistDocument:
                         del table[key]
                 result.append(table)
             document["playlists"] = result if result else []
+            if schedule is not None:
+                table = document.setdefault("schedule", tomlkit.table())
+                if "weekday" not in schedule and "weekday" in table:
+                    del table["weekday"]
+                for key, value in schedule.items():
+                    if table.get(key) != value:
+                        table[key] = value
             updated = tomlkit.dumps(document)
             if updated != expected:
                 atomic_write(self.path, updated)
