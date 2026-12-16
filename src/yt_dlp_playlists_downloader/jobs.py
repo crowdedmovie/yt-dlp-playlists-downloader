@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,6 +21,18 @@ from .workflow import Result, run
 ACTIVE = {"queued", "running"}
 
 
+@dataclass(frozen=True)
+class TaskRun:
+    id: str
+    name: str
+    scheduled_for: str | None = None
+    timezone: str | None = None
+
+
+class ActiveRunError(ValueError):
+    """A run already exists for the selected origin."""
+
+
 class Job:
     def __init__(self, path: Path):
         self.path = path
@@ -28,16 +40,17 @@ class Job:
     @classmethod
     def launch(
         cls, home: Path, playlists: list[tuple[int, Playlist]], settings: Settings, action: str = "run",
-        *, require_idle: bool = False,
+        *, require_idle: bool = False, task: TaskRun | None = None,
     ) -> Job:
         with FileLock(str(home / "jobs" / "launch.lock"), timeout=5):
-            if require_idle and (active := cls.active(home)) is not None:
-                raise ValueError(f"Run {active.path.name[:7]} is still active. Wait for it to finish or stop it.")
-            return cls._launch(home, playlists, settings, action)
+            if require_idle and (active := cls.active(home, task_id=task.id if task else None)) is not None:
+                raise ActiveRunError(f"Run {active.path.name[:7]} is still active. Wait for it to finish or stop it.")
+            return cls._launch(home, playlists, settings, action, task)
 
     @classmethod
     def _launch(
         cls, home: Path, playlists: list[tuple[int, Playlist]], settings: Settings, action: str,
+        task: TaskRun | None,
     ) -> Job:
         job = cls(home / "jobs" / uuid4().hex)
         job.path.mkdir(parents=True)
@@ -54,6 +67,7 @@ class Job:
         atomic_write(job.path / "request.json", json.dumps(payload))
         atomic_write(job.path / "status.json", json.dumps({
             "status": "queued", "created": time.time(), "phase": "Queued", "results": [], "action": action,
+            **({"task": asdict(task)} if task else {}),
         }))
         try:
             options = (
@@ -82,16 +96,18 @@ class Job:
         return [cls(path) for _, path in sorted(recent, reverse=True)]
 
     @classmethod
-    def active(cls, home: Path) -> Job | None:
+    def active(cls, home: Path, *, task_id: str | None = None) -> Job | None:
         queued = None
         for job in cls.recent(home):
             try:
-                status = job.status()["status"]
+                state = job.status()
             except FileNotFoundError:
                 continue
-            if status == "running":
+            if (state.get("task") or {}).get("id") != task_id:
+                continue
+            if state["status"] == "running":
                 return job
-            if status == "queued" and queued is None:
+            if state["status"] == "queued" and queued is None:
                 queued = job
         return queued
 
@@ -162,6 +178,9 @@ class Reporter:
     def begin(self, row: int, album: str) -> None:
         self.update(row=row, album=album)
 
+    def started(self) -> None:
+        self.update(status="running")
+
     def progress(self, text: str) -> None:
         self.log(text)
         self.update(phase=text)
@@ -183,7 +202,6 @@ def worker(path: Path) -> None:
     job = Job(path)
     with FileLock(str(path / "worker.lock"), timeout=0):
         reporter = Reporter(job)
-        reporter.update(status="running")
         try:
             request = job.request()
             playlists = [(row, Playlist(**values)) for row, values in request["playlists"]]

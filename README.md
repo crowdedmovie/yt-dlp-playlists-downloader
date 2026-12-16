@@ -16,7 +16,7 @@ python -m pip install -e .
 python main.py
 ```
 
-In the **Playlists** tab, paste playlist links or import a TOML file, then set the album metadata. Set **Row to download** to `0` for the whole table or enter a row number starting at `1`. Select **Start** and follow the run in **Activity**. While a run is queued or running, **Start** is disabled. Use **Stop** to request cancellation and wait for the run to stop before starting again. Use Streamlit's appearance menu to switch between light and dark.
+In the **Playlists** tab, paste playlist links or import a TOML file, then set the album metadata. Set **Row to download** to `0` for the whole table or enter a row number starting at `1`. Select **Start** and follow the run in **Activity**. While a manual run is queued or running, **Start** is disabled. Use **Stop** to request cancellation and wait for the run to stop before starting again. Use Streamlit's appearance menu to switch between light and dark.
 
 The interface shows the path to its shared `playlists.toml`. An external edit appears in the table within a few seconds. **Save changes** writes table edits to the file. **Start** also saves them before taking a snapshot for the run. [Example playlist file](playlists.toml)
 
@@ -65,9 +65,23 @@ Under **Normalization settings**, adjust the loudness, peak and range targets an
 
 **Request Jellyfin scan** and `--scan-only` request a scan and report whether Jellyfin accepted it. This action works independently of the publication toggle.
 
+## Scheduled tasks
+
+In **Scheduled tasks**, give the task a name and add its playlists. Daily schedules run every day. For a weekly schedule, choose one or more weekdays. The task runs at the same local time on each selected day. The time zone picker shows the current UTC offsets.
+
+Each task has its own TOML file under the app data directory in `tasks/`. New rows default to **Add missing tracks**. Selecting **Replace** on a scheduled playlist authorizes replacement on every run. See [Albums and Jellyfin](#albums-and-jellyfin) for the behavior of each mode.
+
+Use **Pause schedule** to suspend future runs. **Run now** launches the saved task once without changing its schedule. Each run uses the download and publication settings in effect at launch.
+
+Keep the app running to trigger schedules, even with the browser closed. On restart, an enabled task catches up on its latest missed occurrence. Resuming a paused schedule starts with the next occurrence. A run targeting an occupied music directory stays queued until the destination lock is available.
+
+If the app stops during job submission, check **Activity** for the run. The task reports unconfirmed submissions and offers **Run now** for a manual retry.
+
 ## Run history
 
 Start, stop, saves, and connection tests show short notifications. Select a run in **Activity** to review its results, including the Jellyfin scan status and expandable logs.
+
+**Activity** starts with manual runs. Use **Run origin** to see a scheduled task's progress and history.
 
 **Delete this run** removes one finished run's history and logs. **Delete logs** removes all finished runs. Both keep the music files and leave queued or running jobs available.
 

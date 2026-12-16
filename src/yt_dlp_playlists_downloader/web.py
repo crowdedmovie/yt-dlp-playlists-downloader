@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, fields, replace
-from datetime import datetime
+from datetime import UTC, datetime, time
+from hashlib import sha256
+from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
@@ -12,19 +15,29 @@ import tomlkit
 from filelock import Timeout
 
 from yt_dlp_playlists_downloader.jellyfin import Jellyfin
-from yt_dlp_playlists_downloader.jobs import ACTIVE, Job
+from yt_dlp_playlists_downloader.jobs import ACTIVE, Job, TaskRun
 from yt_dlp_playlists_downloader.library import check_music_directory
+from yt_dlp_playlists_downloader.schedules import WEEKDAYS, Schedule, ScheduledTask, TaskStore
 from yt_dlp_playlists_downloader.settings import (
     NORMALIZATION_LIMITS, Mode, Playlist, PlaylistDocument, Settings, data_home, read_settings, write_settings,
 )
 
 HOME = data_home()
 DOCUMENT = PlaylistDocument(HOME / "playlists.toml")
+TASKS = TaskStore(HOME)
 HOME.mkdir(parents=True, exist_ok=True)
 MODE_LABELS = {
     Mode.CREATE: "Create if absent",
     Mode.ADD: "Add missing tracks",
     Mode.REPLACE: "Replace album",
+}
+SCHEDULE_ZONES = {
+    "UTC": "UTC", "America/Los_Angeles": "Los Angeles (Pacific)",
+    "America/Denver": "Denver (Mountain)", "America/Chicago": "Chicago (Central)",
+    "America/New_York": "New York (Eastern)", "America/Sao_Paulo": "São Paulo",
+    "Europe/London": "London", "Europe/Paris": "Paris", "Africa/Johannesburg": "Johannesburg",
+    "Asia/Dubai": "Dubai", "Asia/Kolkata": "Kolkata", "Asia/Singapore": "Singapore",
+    "Asia/Tokyo": "Tokyo", "Australia/Sydney": "Sydney", "Pacific/Auckland": "Auckland",
 }
 LABELS = {
     "url": "Playlist URL", "album": "Album", "album_artist": "Album artist",
@@ -65,7 +78,9 @@ def editor_changes(key: str) -> bool:
     return any(state.get(field) for field in ("edited_rows", "added_rows", "deleted_rows"))
 
 
-def decode_rows(rows: list[dict]) -> tuple[list[Playlist], list[int | None]]:
+def decode_rows(
+    rows: list[dict], *, default_mode: Mode = Mode.CREATE,
+) -> tuple[list[Playlist], list[int | None]]:
     entries = []
     indices = []
     for index, row in enumerate(rows, 1):
@@ -73,7 +88,7 @@ def decode_rows(rows: list[dict]) -> tuple[list[Playlist], list[int | None]]:
             continue
         try:
             values = {key: row[key] for key in ENTRY_KEYS}
-            values["mode"] = values["mode"] or Mode.CREATE
+            values["mode"] = values["mode"] or default_mode
             entries.append(Playlist.parse(values))
         except ValueError as exc:
             raise ValueError(f"Playlist {index}: {exc}") from exc
@@ -81,8 +96,35 @@ def decode_rows(rows: list[dict]) -> tuple[list[Playlist], list[int | None]]:
     return entries, indices
 
 
-def launch(entries, settings, action="run") -> None:
-    job = Job.launch(HOME, entries, settings, action, require_idle=action == "run")
+def playlist_editor(rows: list[dict], widget_key: str, *, default_mode: Mode = Mode.CREATE) -> list[dict]:
+    frame = pd.DataFrame(rows, columns=EDITOR_COLUMNS, dtype="string")
+    column_config = {
+        key: st.column_config.TextColumn(label, help=COLUMN_HELP[key]) for key, label in LABELS.items()
+    }
+    column_config["mode"] = st.column_config.SelectboxColumn("Mode", options=list(MODE_LABELS), default=default_mode)
+    column_config["_original"] = None
+    column_config["target"] = None
+    st.caption(
+        "**Create** skips existing albums · **Add** appends missing tracks · "
+        "**Replace** swaps in the complete album after validation"
+    )
+    edited = st.data_editor(
+        frame, hide_index=True, num_rows="dynamic", key=widget_key, width="stretch",
+        column_config=column_config, disabled=["_original", "target"],
+    )
+    # Streamlit can return Arrow null columns for fields left blank on newly added rows.
+    return [
+        {key: "" if pd.isna(value) else value for key, value in row.items()}
+        for row in edited.to_dict("records")
+    ]
+
+
+def launch(entries, settings, action="run", *, task: TaskRun | None = None) -> None:
+    job = Job.launch(HOME, entries, settings, action, require_idle=action == "run", task=task)
+    announce_launch(job)
+
+
+def announce_launch(job: Job) -> None:
     st.session_state.focus_job = job.path.name
     st.session_state.action_notice = (
         f"Run {job.path.name[:7]} launched. See Activity for details.", ":material/check_circle:",
@@ -114,26 +156,7 @@ def playlists_panel() -> None:
         st.warning("The TOML file changed while you were editing. Save a copy of your draft or reload the file.")
     st.caption(str(DOCUMENT.path))
     editor_key = f"playlist_editor_{st.session_state.editor_version}"
-    frame = pd.DataFrame(st.session_state.rows, columns=EDITOR_COLUMNS, dtype="string")
-    column_config = {
-        key: st.column_config.TextColumn(label, help=COLUMN_HELP[key]) for key, label in LABELS.items()
-    }
-    column_config["mode"] = st.column_config.SelectboxColumn(
-        "Mode", options=list(MODE_LABELS), default=Mode.CREATE,
-        help="**Create** skips existing albums. **Add** appends missing tracks. "
-        "**Replace** swaps in the complete new album after confirmation.",
-    )
-    column_config["_original"] = None
-    column_config["target"] = None
-    edited_frame = st.data_editor(
-        frame, hide_index=True, num_rows="dynamic", key=editor_key, width="stretch",
-        column_config=column_config, disabled=["_original", "target"],
-    )
-    # Streamlit can return Arrow null columns for fields left blank on newly added rows.
-    edited = [
-        {key: "" if pd.isna(value) else value for key, value in row.items()}
-        for row in edited_frame.to_dict("records")
-    ]
+    edited = playlist_editor(st.session_state.rows, editor_key)
     if conflict or file_error:
         snapshot = [{key: value for key, value in row.items() if key != "_original" and value} for row in edited]
         st.download_button("Download draft TOML", tomlkit.dumps({"playlists": snapshot}), "playlist-draft.toml")
@@ -224,6 +247,109 @@ def reset_normalization() -> None:
         st.session_state[f"normalization_{key}"] = getattr(defaults, key)
 
 
+@st.fragment(run_every=5)
+def task_status(task: ScheduledTask) -> None:
+    try:
+        state = TASKS.state(task.id)
+        now = datetime.now(UTC)
+        due = task.schedule.latest(now)
+        last_due = datetime.fromisoformat(state["last_due"]) if state.get("last_due") else None
+        zone = ZoneInfo(task.schedule.timezone)
+        if not task.schedule.enabled:
+            st.caption("Schedule paused.")
+        elif due >= task.effective_from and (last_due is None or due > last_due):
+            st.caption(f"Pending occurrence · {due.astimezone(zone):%a %d %b %H:%M %Z}")
+        else:
+            st.caption(f"Next scheduled run · {task.schedule.next(now).astimezone(zone):%a %d %b %H:%M %Z}")
+        if state.get("error"):
+            st.error(state["error"])
+        if (job := Job.active(HOME, task_id=task.id)) is not None:
+            st.caption(f"Run {job.path.name[:7]} is active. See Activity.")
+        elif state.get("job_id"):
+            try:
+                status = Job(HOME / "jobs" / state["job_id"]).status()["status"]
+                st.caption(f"Last scheduled run · {status.capitalize()}")
+            except FileNotFoundError:
+                st.caption("The last scheduled run's logs were removed.")
+    except (OSError, ValueError) as exc:
+        st.error(str(exc))
+
+
+def scheduled_tasks_panel() -> None:
+    tasks, errors = TASKS.catalogue()
+    for path, error in errors.items():
+        st.error(f"{path} · {error}")
+    by_id = {task.id: task for task in tasks}
+    if saved_id := st.session_state.pop("saved_task_id", None):
+        st.session_state.selected_task = saved_id
+    task_id = st.selectbox(
+        "Scheduled task", [None, *by_id], key="selected_task",
+        format_func=lambda value: "New task" if value is None else by_id[value].schedule.name,
+    )
+    task = by_id.get(task_id)
+    if task:
+        task_status(task)
+        st.caption(str(TASKS.document(task.id).path))
+    name = task.schedule.name if task else ""
+    original = task.schedule if task else Schedule("New task", time(22), "Europe/Paris")
+    revision = task.revision if task else ""
+    key = f"task_{task_id or 'new'}_{sha256(revision.encode()).hexdigest()[:10]}"
+    name = st.text_input("Task name", value=name, key=f"{key}_name")
+    enabled = st.checkbox("Schedule enabled", value=original.enabled, key=f"{key}_enabled")
+    cadence, hour, zone = st.columns(3)
+    frequency = cadence.selectbox(
+        "Cadence", ["Daily", "Weekly"], index=1 if original.weekdays else 0, key=f"{key}_cadence",
+    )
+    at = hour.time_input("Time", value=original.at, step=60, key=f"{key}_time")
+    zone_ids = list(SCHEDULE_ZONES)
+    if original.timezone not in SCHEDULE_ZONES:
+        zone_ids.append(original.timezone)
+    now = datetime.now(UTC)
+    zone_labels = {}
+    for zone_id in zone_ids:
+        offset = now.astimezone(ZoneInfo(zone_id)).strftime("%z")
+        zone_labels[zone_id] = f"{SCHEDULE_ZONES.get(zone_id, zone_id)} · UTC{offset[:3]}:{offset[3:]}"
+    timezone = zone.selectbox(
+        "Time zone", zone_ids, index=zone_ids.index(original.timezone), key=f"{key}_zone",
+        format_func=zone_labels.__getitem__,
+        help="Shows the current UTC offset. The task keeps its local time when daylight saving changes.",
+    )
+    weekdays = st.multiselect("Weekdays", WEEKDAYS, default=list(original.weekdays),
+                              key=f"{key}_weekdays") if frequency == "Weekly" else []
+    rows = playlist_editor(new_rows(task.playlists, from_file=True) if task else [],
+                           f"{key}_editor", default_mode=Mode.ADD)
+    if st.button("Save task", type="primary"):
+        try:
+            if frequency == "Weekly" and not weekdays:
+                raise ValueError("Choose at least one weekday.")
+            entries, indices = decode_rows(rows, default_mode=Mode.ADD)
+            schedule = Schedule(name.strip(), at, timezone, enabled, tuple(day for day in WEEKDAYS if day in weekdays))
+            selected = task_id or uuid4().hex
+            TASKS.save(selected, schedule, entries, indices, expected=revision)
+            st.session_state.saved_task_id = selected
+            st.session_state.action_notice = ("Scheduled task saved.", ":material/check_circle:")
+            st.rerun()
+        except (ValueError, OSError, Timeout) as exc:
+            st.toast(str(exc), icon=":material/error:")
+    if task:
+        pause, run_now = st.columns(2)
+        if pause.button("Pause schedule" if original.enabled else "Resume schedule"):
+            try:
+                TASKS.set_enabled(task, not original.enabled)
+                st.session_state.action_notice = (
+                    "Schedule paused." if original.enabled else "Schedule resumed.", ":material/check_circle:",
+                )
+                st.rerun()
+            except (ValueError, OSError, Timeout) as exc:
+                st.toast(str(exc), icon=":material/error:")
+        if run_now.button("Run now", help="Run the saved task once without changing its schedule."):
+            try:
+                announce_launch(TASKS.run_now(task.id))
+                st.rerun()
+            except (ValueError, OSError, Timeout) as exc:
+                st.toast(str(exc), icon=":material/error:")
+
+
 def settings_panel(settings: Settings) -> None:
     if st.session_state.pop("playlist_settings_saved", False):
         st.session_state.pop("jellyfin_key_input", None)
@@ -302,8 +428,11 @@ def settings_panel(settings: Settings) -> None:
 
 @st.fragment(run_every=2)
 def runs_panel() -> None:
-    jobs = {}
+    all_jobs = {}
+    states = {}
     labels = {}
+    tasks, _ = TASKS.catalogue()
+    task_names = {task.id: task.schedule.name for task in tasks}
     for job in Job.recent(HOME):
         try:
             state = job.status(check_worker=False)
@@ -311,21 +440,33 @@ def runs_panel() -> None:
             continue
         created = datetime.fromtimestamp(state["created"]).strftime("%b %d %H:%M:%S")
         run_id = job.path.name
-        jobs[run_id] = job
-        labels[run_id] = f"{created} · {state['action']} · {run_id[:7]}"
-    if not jobs:
+        all_jobs[run_id] = job
+        states[run_id] = state
+        task = state.get("task")
+        if task:
+            task_names.setdefault(task["id"], task["name"])
+        labels[run_id] = f"{created} · {task['name'] if task else state['action']} · {run_id[:7]}"
+    if all_jobs:
+        with st.popover("Delete logs"):
+            st.write("Delete all finished run history and logs across manual and scheduled runs.")
+            if st.button("Delete all finished logs"):
+                delete_history(list(all_jobs.values()))
+    task_id = st.selectbox(
+        "Run origin", [None, *task_names], key="activity_origin",
+        format_func=lambda value: "Manual runs" if value is None else task_names[value],
+    ) if task_names else None
+    labels = {
+        run_id: label for run_id, label in labels.items()
+        if (states[run_id].get("task") or {}).get("id") == task_id
+    }
+    if not labels:
         st.info("No run history.")
         return
-
-    with st.popover("Delete logs"):
-        st.write("Delete the history and logs of all finished runs. Queued and running jobs remain available.")
-        if st.button("Delete all finished logs"):
-            delete_history(list(jobs.values()))
     options = list(labels)
     focus = st.session_state.get("focus_job", options[0])
     selected = st.selectbox("Run history", options, index=options.index(focus) if focus in options else 0,
                             format_func=labels.__getitem__, key=f"history_{focus}")
-    job = jobs[selected]
+    job = all_jobs[selected]
     try:
         state = job.status()
         snapshot = job.request()
@@ -340,6 +481,11 @@ def runs_panel() -> None:
             delete_history([job])
 
     st.write(f"**{state['status'].capitalize()}** · {state['phase']}")
+    if task := state.get("task"):
+        st.caption(f"Scheduled task · {task['name']}")
+        if planned := task.get("scheduled_for"):
+            display_time = datetime.fromisoformat(planned).astimezone(ZoneInfo(task.get("timezone") or "UTC"))
+            st.caption(f"Scheduled for {display_time:%Y-%m-%d %H:%M %Z}")
     if state["status"] in ACTIVE:
         if state.get("row"):
             st.caption(f"Playlist {state['row']} · {state['album']}")
@@ -354,7 +500,8 @@ def runs_panel() -> None:
     if scan := state.get("scan"):
         (st.error if scan["status"] == "failed" else st.info)(scan["message"])
     batch = dict(snapshot["playlists"])
-    can_retry = bool(batch and state["results"] and snapshot["action"] == "run" and Job.active(HOME) is None)
+    can_retry = bool(batch and state["results"] and snapshot["action"] == "run"
+                     and Job.active(HOME, task_id=task_id) is None)
     for result in state["results"]:
         row = result["row"]
         row_key = f"{selected}_{row}"
@@ -375,7 +522,9 @@ def runs_panel() -> None:
                 label = "Replace album and retry" if retry_mode == Mode.REPLACE else "Retry playlist"
                 if st.button(label, key=f"retry_{row_key}", disabled=not can_retry):
                     try:
-                        launch([(row, replace(previous, mode=retry_mode, target=target or ""))], Settings(**snapshot["settings"]))
+                        launch([(row, replace(previous, mode=retry_mode, target=target or ""))],
+                               Settings(**snapshot["settings"]),
+                               task=TaskRun(task["id"], task["name"]) if task else None)
                         st.rerun()
                     except (OSError, Timeout, ValueError) as exc:
                         st.toast(str(exc), icon=":material/error:")
@@ -471,9 +620,13 @@ def main() -> None:
     except (OSError, ValueError, tomlkit.exceptions.ParseError) as exc:
         st.error(f"Settings error: {exc}")
         return
-    playlists, activity, options, diagnostic = st.tabs(["Playlists", "Activity", "Settings", "Diagnostics"])
+    playlists, scheduled, activity, options, diagnostic = st.tabs(
+        ["Playlists", "Scheduled tasks", "Activity", "Settings", "Diagnostics"]
+    )
     with playlists:
         playlists_panel()
+    with scheduled:
+        scheduled_tasks_panel()
     with activity:
         runs_panel()
     with options:
