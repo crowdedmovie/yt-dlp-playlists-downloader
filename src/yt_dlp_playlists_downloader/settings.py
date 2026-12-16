@@ -210,8 +210,8 @@ class PlaylistDocument:
             document["playlists"] = result if result else []
             if schedule is not None:
                 table = document.setdefault("schedule", tomlkit.table())
-                if "weekday" not in schedule and "weekday" in table:
-                    del table["weekday"]
+                for legacy_key in ("weekday", "confirm_replace"):
+                    table.pop(legacy_key, None)
                 for key, value in schedule.items():
                     if table.get(key) != value:
                         table[key] = value

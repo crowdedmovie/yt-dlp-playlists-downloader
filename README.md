@@ -67,7 +67,9 @@ Under **Normalization settings**, adjust the loudness, peak and range targets an
 
 ## Scheduled tasks
 
-In **Scheduled tasks**, give the task a name, add its playlists, and set a daily or weekly time and an IANA time zone such as `Europe/Paris`. Each task has its own TOML file under the app data directory in `tasks/`. Choose an import mode for each playlist. Select the replacement confirmation to allow scheduled runs to use **Replace**. New table rows default to **Add missing tracks**.
+In **Scheduled tasks**, give the task a name and add its playlists. Daily schedules run every day. For a weekly schedule, choose one or more weekdays. The task runs at the same local time on each selected day. The time zone picker shows the current UTC offsets.
+
+Each task has its own TOML file under the app data directory in `tasks/`. New rows default to **Add missing tracks**. Selecting **Replace** on a scheduled playlist authorizes replacement on every run. See **Download modes** in the app for the behavior of each mode.
 
 Use **Pause schedule** to suspend future runs. **Run now** launches the saved task once without changing its schedule. Each run uses the download and publication settings in effect at launch.
 

@@ -31,6 +31,14 @@ MODE_LABELS = {
     Mode.ADD: "Add missing tracks",
     Mode.REPLACE: "Replace album",
 }
+SCHEDULE_ZONES = {
+    "UTC": "UTC", "America/Los_Angeles": "Los Angeles (Pacific)",
+    "America/Denver": "Denver (Mountain)", "America/Chicago": "Chicago (Central)",
+    "America/New_York": "New York (Eastern)", "America/Sao_Paulo": "São Paulo",
+    "Europe/London": "London", "Europe/Paris": "Paris", "Africa/Johannesburg": "Johannesburg",
+    "Asia/Dubai": "Dubai", "Asia/Kolkata": "Kolkata", "Asia/Singapore": "Singapore",
+    "Asia/Tokyo": "Tokyo", "Australia/Sydney": "Sydney", "Pacific/Auckland": "Auckland",
+}
 LABELS = {
     "url": "Playlist URL", "album": "Album", "album_artist": "Album artist",
     "artist": "Track artist override", "year": "Year", "genre": "Genre", "cover": "Cover URL or path",
@@ -93,11 +101,7 @@ def playlist_editor(rows: list[dict], widget_key: str, *, default_mode: Mode = M
     column_config = {
         key: st.column_config.TextColumn(label, help=COLUMN_HELP[key]) for key, label in LABELS.items()
     }
-    column_config["mode"] = st.column_config.SelectboxColumn(
-        "Mode", options=list(MODE_LABELS), default=default_mode,
-        help="**Create** skips existing albums. **Add** appends missing tracks. "
-        "**Replace** swaps in the complete new album after confirmation.",
-    )
+    column_config["mode"] = st.column_config.SelectboxColumn("Mode", options=list(MODE_LABELS), default=default_mode)
     column_config["_original"] = None
     column_config["target"] = None
     edited = st.data_editor(
@@ -285,28 +289,37 @@ def scheduled_tasks_panel() -> None:
     name = task.schedule.name if task else ""
     original = task.schedule if task else Schedule("New task", time(22), "Europe/Paris")
     revision = task.revision if task else ""
-    form_key = f"task_{task_id or 'new'}_{sha256(revision.encode()).hexdigest()[:10]}"
-    with st.form(form_key):
-        name = st.text_input("Task name", value=name)
-        enabled = st.checkbox("Schedule enabled", value=original.enabled)
-        cadence, day, hour, zone = st.columns(4)
-        frequency = cadence.selectbox("Cadence", ["Daily", "Weekly"], index=1 if original.weekday else 0)
-        weekday = day.selectbox("Weekday", WEEKDAYS, index=WEEKDAYS.index(original.weekday or WEEKDAYS[0]),
-                                help="Applies to weekly schedules.")
-        at = hour.time_input("Time", value=original.at, step=60)
-        timezone = zone.text_input("Time zone", value=original.timezone, help="Use an IANA zone such as Europe/Paris or UTC.")
-        rows = playlist_editor(new_rows(task.playlists, from_file=True) if task else [],
-                               f"{form_key}_editor", default_mode=Mode.ADD)
-        confirm = st.checkbox(
-            "Allow this task to replace destination albums on each run",
-            help="Required when any row uses Replace. This permission also applies to automatic runs.",
-        )
-        save = st.form_submit_button("Save task", type="primary")
-    if save:
+    key = f"task_{task_id or 'new'}_{sha256(revision.encode()).hexdigest()[:10]}"
+    name = st.text_input("Task name", value=name, key=f"{key}_name")
+    enabled = st.checkbox("Schedule enabled", value=original.enabled, key=f"{key}_enabled")
+    cadence, hour, zone = st.columns(3)
+    frequency = cadence.selectbox(
+        "Cadence", ["Daily", "Weekly"], index=1 if original.weekdays else 0, key=f"{key}_cadence",
+    )
+    at = hour.time_input("Time", value=original.at, step=60, key=f"{key}_time")
+    zone_ids = list(SCHEDULE_ZONES)
+    if original.timezone not in SCHEDULE_ZONES:
+        zone_ids.append(original.timezone)
+    now = datetime.now(UTC)
+    zone_labels = {}
+    for zone_id in zone_ids:
+        offset = now.astimezone(ZoneInfo(zone_id)).strftime("%z")
+        zone_labels[zone_id] = f"{SCHEDULE_ZONES.get(zone_id, zone_id)} · UTC{offset[:3]}:{offset[3:]}"
+    timezone = zone.selectbox(
+        "Time zone", zone_ids, index=zone_ids.index(original.timezone), key=f"{key}_zone",
+        format_func=zone_labels.__getitem__,
+        help="Shows the current UTC offset. The task keeps its local time when daylight saving changes.",
+    )
+    weekdays = st.multiselect("Weekdays", WEEKDAYS, default=list(original.weekdays),
+                              key=f"{key}_weekdays") if frequency == "Weekly" else []
+    rows = playlist_editor(new_rows(task.playlists, from_file=True) if task else [],
+                           f"{key}_editor", default_mode=Mode.ADD)
+    if st.button("Save task", type="primary"):
         try:
+            if frequency == "Weekly" and not weekdays:
+                raise ValueError("Choose at least one weekday.")
             entries, indices = decode_rows(rows, default_mode=Mode.ADD)
-            schedule = Schedule(name.strip(), at, timezone.strip(), enabled,
-                                weekday if frequency == "Weekly" else None, confirm)
+            schedule = Schedule(name.strip(), at, timezone, enabled, tuple(day for day in WEEKDAYS if day in weekdays))
             selected = task_id or uuid4().hex
             TASKS.save(selected, schedule, entries, indices, expected=revision)
             st.session_state.saved_task_id = selected
@@ -603,6 +616,13 @@ def main() -> None:
     except (OSError, ValueError, tomlkit.exceptions.ParseError) as exc:
         st.error(f"Settings error: {exc}")
         return
+    with st.popover("Download modes"):
+        st.markdown(
+            "- **Create if absent** skips albums that already exist.\n"
+            "- **Add missing tracks** appends new tracks and keeps existing tracks and numbering.\n"
+            "- **Replace album** swaps in the complete new album after validation. On a scheduled playlist, "
+            "selecting Replace authorizes replacement on every run."
+        )
     playlists, scheduled, activity, options, diagnostic = st.tabs(
         ["Playlists", "Scheduled tasks", "Activity", "Settings", "Diagnostics"]
     )

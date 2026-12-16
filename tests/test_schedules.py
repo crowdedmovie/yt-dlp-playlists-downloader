@@ -2,7 +2,6 @@
 
 import os
 import unittest
-from dataclasses import replace
 from datetime import UTC, datetime, time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -32,11 +31,16 @@ class ScheduleTests(unittest.TestCase):
         daily = Schedule("Daily", time(22), "Europe/Paris")
         self.assertEqual(daily.next(datetime(2026, 3, 28, 22, tzinfo=UTC)),
                          datetime(2026, 3, 29, 20, tzinfo=UTC))
-        weekly = Schedule("Weekly", time(2, 30), "Europe/Paris", weekday="Sunday")
+        weekly = Schedule("Weekly", time(2, 30), "Europe/Paris", weekdays=("Sunday",))
         self.assertEqual(weekly.latest(datetime(2026, 10, 25, 2, tzinfo=UTC)),
                          datetime(2026, 10, 25, 0, 30, tzinfo=UTC))
         self.assertEqual(weekly.next(datetime(2026, 10, 25, 2, tzinfo=UTC)),
                          datetime(2026, 11, 1, 1, 30, tzinfo=UTC))
+        midweek = Schedule("Midweek", time(22), "Europe/Paris", weekdays=("Tuesday", "Wednesday"))
+        self.assertEqual(midweek.next(datetime(2026, 12, 15, 22, tzinfo=UTC)),
+                         datetime(2026, 12, 16, 21, tzinfo=UTC))
+        self.assertEqual(midweek.next(datetime(2026, 12, 16, 22, tzinfo=UTC)),
+                         datetime(2026, 12, 22, 21, tzinfo=UTC))
 
     def test_latest_missed_occurrence_is_submitted_once_even_after_history_deletion(self):
         self.store.save(
@@ -56,13 +60,25 @@ class ScheduleTests(unittest.TestCase):
             TaskStore(self.home).dispatch_due(now)
         self.assertEqual([job.path for job in Job.recent(self.home)], [manual.path])
 
-    def test_replace_requires_explicit_confirmation(self):
+    def test_scheduled_replace_uses_the_playlist_mode(self):
         schedule = Schedule("Replace", time(22), "UTC")
         playlists = [Playlist(URL, mode=Mode.REPLACE)]
-        with self.assertRaisesRegex(ValueError, "Confirm"):
-            self.store.save(self.task_id, schedule, playlists, [None])
-        self.store.save(self.task_id, replace(schedule, confirm_replace=True), playlists, [None])
-        self.assertEqual(self.store.read(self.task_id).playlists, playlists)
+        self.store.save(self.task_id, schedule, playlists, [None])
+        with patch("yt_dlp_playlists_downloader.jobs.subprocess.Popen"):
+            job = self.store.run_now(self.task_id)
+        self.assertEqual(job.request()["playlists"][0][1]["mode"], "replace")
+
+    def test_legacy_weekday_is_preserved_when_resaved(self):
+        schedule = Schedule("Weekly", time(22), "UTC")
+        self.store.save(self.task_id, schedule, [Playlist(URL)], [None])
+        document = self.store.document(self.task_id)
+        document.path.write_text(document.text().replace("weekdays = []", 'weekday = "Friday"\nconfirm_replace = true'),
+                                 encoding="utf-8")
+        task = self.store.read(self.task_id)
+        self.assertEqual(task.schedule.weekdays, ("Friday",))
+        self.store.set_enabled(task, False)
+        self.assertIn('weekdays = ["Friday"]', document.text())
+        self.assertNotIn("confirm_replace", document.text())
 
     def test_activity_filters_manual_runs_and_saved_tasks(self):
         self.store.save(self.task_id, Schedule("SoundCloud nightly", time(22), "UTC"),
@@ -86,18 +102,21 @@ class ScheduleTests(unittest.TestCase):
         with patch.dict(os.environ, {"PLAYLIST_DOWNLOADER_DATA_DIR": str(self.home)}):
             app = AppTest.from_file(str(WEB_APP)).run(timeout=15)
             self.assertFalse(app.exception, [item.message for item in app.exception])
+            self.assertFalse(app.multiselect)
+            next(item for item in app.text_input if item.label == "Task name").set_value("Nightly albums")
+            next(item for item in app.selectbox if item.label == "Cadence").set_value("Weekly").run(timeout=15)
+            next(item for item in app.multiselect if item.label == "Weekdays").set_value(["Tuesday", "Wednesday"])
             editor = app.dataframe[1].proto.id.split("-", 2)[-1]
             app.session_state[editor] = {"added_rows": [{"url": URL}], "edited_rows": {}, "deleted_rows": []}
-            next(item for item in app.text_input if item.label == "Task name").set_value("Nightly albums")
-            next(item for item in app.selectbox if item.label == "Cadence").set_value("Weekly")
-            next(item for item in app.selectbox if item.label == "Weekday").set_value("Friday")
+            self.assertTrue(any("Paris · UTC" in label for item in app.selectbox
+                                if item.label == "Time zone" for label in item.options))
             next(item for item in app.button if item.label == "Save task").click().run(timeout=15)
             self.assertFalse(app.exception, [item.message for item in app.exception])
             tasks, errors = self.store.catalogue()
             self.assertFalse(errors)
             task, = tasks
             self.assertEqual(task.schedule.name, "Nightly albums")
-            self.assertEqual(task.schedule.weekday, "Friday")
+            self.assertEqual(task.schedule.weekdays, ("Tuesday", "Wednesday"))
             self.assertEqual(task.playlists, [Playlist(URL, mode=Mode.ADD)])
             next(item for item in app.button if item.label == "Pause schedule").click().run(timeout=15)
             self.assertFalse(app.exception, [item.message for item in app.exception])

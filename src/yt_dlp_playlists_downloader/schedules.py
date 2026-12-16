@@ -15,7 +15,7 @@ import tomlkit
 from filelock import FileLock, Timeout
 
 from .jobs import ActiveRunError, Job, TaskRun
-from .settings import Mode, Playlist, PlaylistDocument, atomic_write, read_settings
+from .settings import Playlist, PlaylistDocument, atomic_write, read_settings
 
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 LOGGER = logging.getLogger(__name__)
@@ -27,18 +27,17 @@ class Schedule:
     at: time
     timezone: str
     enabled: bool = True
-    weekday: str | None = None
-    confirm_replace: bool = False
+    weekdays: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip() or any(ord(char) < 32 for char in self.name):
             raise ValueError("Enter a task name on one line.")
         if not isinstance(self.at, time) or self.at.tzinfo is not None:
             raise ValueError("Enter an unqualified local time for the schedule.")
-        if type(self.enabled) is not bool or type(self.confirm_replace) is not bool:
-            raise ValueError("Schedule flags must be true or false.")
-        if self.weekday is not None and self.weekday not in WEEKDAYS:
-            raise ValueError("Choose a valid weekday.")
+        if type(self.enabled) is not bool:
+            raise ValueError("Schedule enabled must be true or false.")
+        if any(day not in WEEKDAYS for day in self.weekdays) or len(set(self.weekdays)) != len(self.weekdays):
+            raise ValueError("Choose distinct, valid weekdays.")
         try:
             ZoneInfo(self.timezone)
         except (TypeError, ValueError, ZoneInfoNotFoundError) as exc:
@@ -48,23 +47,18 @@ class Schedule:
         # A repeated wall time uses its first occurrence. A skipped wall time shifts across the gap.
         return datetime.combine(day, self.at, zone).astimezone(UTC)
 
-    def _latest_day(self, now: datetime, zone: ZoneInfo) -> date:
-        today = now.astimezone(zone).date()
-        offset = (today.weekday() - WEEKDAYS.index(self.weekday)) % 7 if self.weekday else 0
-        day = today - timedelta(days=offset)
-        return day if self._on(day, zone) <= now else day - self.interval
-
     def latest(self, now: datetime) -> datetime:
-        zone = ZoneInfo(self.timezone)
-        return self._on(self._latest_day(now, zone), zone)
+        return max(occurrence for occurrence in self._nearby(now) if occurrence <= now)
 
     def next(self, now: datetime) -> datetime:
-        zone = ZoneInfo(self.timezone)
-        return self._on(self._latest_day(now, zone) + self.interval, zone)
+        return min(occurrence for occurrence in self._nearby(now) if occurrence > now)
 
-    @property
-    def interval(self) -> timedelta:
-        return timedelta(days=7 if self.weekday else 1)
+    def _nearby(self, now: datetime):
+        zone = ZoneInfo(self.timezone)
+        today = now.astimezone(zone).date()
+        days = (today + timedelta(days=offset) for offset in range(-8, 9))
+        return (self._on(day, zone) for day in days
+                if not self.weekdays or WEEKDAYS[day.weekday()] in self.weekdays)
 
 
 @dataclass(frozen=True)
@@ -96,10 +90,12 @@ class TaskStore:
         effective = values.get("effective_from")
         if not isinstance(effective, datetime) or effective.utcoffset() is None:
             raise ValueError("The schedule needs an effective_from timestamp with a time zone.")
+        days = values.get("weekdays", [values["weekday"]] if "weekday" in values else [])
+        if not isinstance(days, list) or not all(isinstance(day, str) for day in days):
+            raise ValueError("Schedule weekdays must be a list of day names.")
         schedule = Schedule(
             name=values.get("name"), at=values.get("at"), timezone=values.get("timezone"),
-            enabled=values.get("enabled", True), weekday=values.get("weekday"),
-            confirm_replace=values.get("confirm_replace", False),
+            enabled=values.get("enabled", True), weekdays=tuple(days),
         )
         return ScheduledTask(task_id, schedule, effective, document.parse(revision), revision)
 
@@ -117,7 +113,7 @@ class TaskStore:
         self, task_id: str, schedule: Schedule, playlists: list[Playlist], indices: list[int | None],
         *, expected: str = "", now: datetime | None = None,
     ) -> None:
-        self._validate_playlists(schedule, playlists)
+        self._validate_playlists(playlists)
         now = now or datetime.now(UTC)
         with self.lock:
             document = self.document(task_id)
@@ -126,16 +122,14 @@ class TaskStore:
             if expected:
                 previous = self.read(task_id)
                 old = previous.schedule
-                if (old.enabled, old.at, old.weekday, old.timezone) == (
-                    schedule.enabled, schedule.at, schedule.weekday, schedule.timezone,
+                if (old.enabled, old.at, set(old.weekdays), old.timezone) == (
+                    schedule.enabled, schedule.at, set(schedule.weekdays), schedule.timezone,
                 ):
                     now = previous.effective_from
             metadata = {
                 "name": schedule.name, "enabled": schedule.enabled, "at": schedule.at,
-                "timezone": schedule.timezone, "effective_from": now, "confirm_replace": schedule.confirm_replace,
+                "timezone": schedule.timezone, "effective_from": now, "weekdays": list(schedule.weekdays),
             }
-            if schedule.weekday:
-                metadata["weekday"] = schedule.weekday
             document.save(expected, playlists, indices, schedule=metadata)
 
     def set_enabled(self, task: ScheduledTask, enabled: bool) -> None:
@@ -156,14 +150,12 @@ class TaskStore:
         atomic_write(self.document(task_id).path.with_suffix(".json"), json.dumps(state))
 
     @staticmethod
-    def _validate_playlists(schedule: Schedule, playlists: list[Playlist]) -> None:
+    def _validate_playlists(playlists: list[Playlist]) -> None:
         if not playlists:
             raise ValueError("Add at least one playlist to the task.")
-        if not schedule.confirm_replace and any(item.mode == Mode.REPLACE for item in playlists):
-            raise ValueError("Confirm that this task can replace its destination albums on each run.")
 
     def _launch(self, task: ScheduledTask, due: datetime | None = None) -> Job:
-        self._validate_playlists(task.schedule, task.playlists)
+        self._validate_playlists(task.playlists)
         return Job.launch(
             self.home, list(enumerate(task.playlists, 1)), read_settings(self.home), require_idle=True,
             task=TaskRun(task.id, task.schedule.name, due.isoformat() if due else None, task.schedule.timezone),

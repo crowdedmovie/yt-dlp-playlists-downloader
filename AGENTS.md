@@ -181,7 +181,7 @@ Keep temporary task or branch notes in the thread, existing issue, or PR/MR. If 
 - **Keep workflows simple and auditable.** Let users choose the playlist, metadata, and import mode at a high level. Show progress and outcomes per run in **Activity**, with raw terminal logs available on demand.
 - **Match feedback to its useful lifetime.** Use dismissible toasts for immediate action feedback, such as Start, Stop, saves, and connection tests. Keep recorded run results and actionable conditions visible where users can review them later, including Jellyfin scan results and conflicts.
 - **Share execution rules across entry points.** Keep playlist validation, download, publication, and reporting in the shared Python workflow used by Streamlit and the CLI. Keep run settings stable after launch and preserve concurrent edits to the playlist TOML.
-- **Preserve the meaning of import modes.** Create skips an existing album. Add preserves existing tracks and numbering. Replace requires explicit confirmation and a complete, verified album. Report uncertain duplicates for review.
+- **Preserve the meaning of import modes.** Create skips an existing album. Add preserves existing tracks and numbering. Replace requires a complete, verified album. Confirm replacement for manual imports. In a saved scheduled task, selecting Replace on a playlist authorizes it for each run. Report uncertain duplicates for review.
 - **Keep Jellyfin publication optional.** Support a complete local workflow. Stage albums before publication and report the copy and the Jellyfin scan as separate outcomes so the scan can be retried on its own.
 
 See the [README](README.md) for run commands and environment configuration.
